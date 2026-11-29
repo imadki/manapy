@@ -5,7 +5,6 @@ Created on Sat Apr  8 03:05:46 2023
 
 @author: kissami
 """
-from numpy import zeros
 from mpi4py import MPI
 from manapy.core.Variable import Variable
 import manapy.solvers.diffusion.fvm_utils_compute as fvm_utils_compute
@@ -60,14 +59,41 @@ class DiffusionSolver:
       self.diffusion = False
 
 
-    self.var.__dict__["convective"] = zeros(self.domain.nbcells, dtype=FLOAT_TYPE)
-    self.var.__dict__["dissipative"] = zeros(self.domain.nbcells, dtype=FLOAT_TYPE)
-    self.var.__dict__["source"] = zeros(self.domain.nbcells, dtype=FLOAT_TYPE)
+    self.var.add_term("convective")
+    self.var.add_term("dissipative")
+    self.var.add_term("source")
 
-    fvm_utils_compute.setup(self.dim)
-    self._explicitscheme_dissipative = fvm_utils_compute.explicitscheme_dissipative
-    self._time_step = fvm_utils_compute.time_step
-    self._update_new_value = fvm_utils_compute.update_new_value
+    backend = self.domain.backend
+    if backend.uses_native_kernels:
+      self._explicitscheme_dissipative = backend.native_kernel("solvers.diffusion", "explicitscheme_dissipative")
+      self._time_step = backend.native_kernel("solvers.diffusion", "time_step")
+      self._update_new_value = backend.native_kernel("solvers.utils", "update_new_value")
+    elif backend.name == "python":
+      self._explicitscheme_dissipative = fvm_utils_compute._explicitscheme_dissipative
+      self._time_step = fvm_utils_compute._time_step
+      self._update_new_value = fvm_utils_compute._update_new_value
+    elif backend.is_gpu:
+      from manapy.solvers.advecdiff.cuda_fvm_utils import (
+        get_kernel_explicitscheme_dissipative,
+        get_kernel_time_step,
+        get_kernel_update_new_value,
+      )
+
+      # The shared CUDA CFL kernel reduces to pure diffusion at zero velocity.
+      zero = backend.zeros(self.var.nbcells, FLOAT_TYPE)
+      time_step = get_kernel_time_step()
+
+      def diffusion_time_step(u, v, w, *args):
+        return time_step(zero, zero, zero, *args)
+
+      self._explicitscheme_dissipative = get_kernel_explicitscheme_dissipative()
+      self._time_step = diffusion_time_step
+      self._update_new_value = get_kernel_update_new_value()
+    else:
+      fvm_utils_compute.setup(self.dim)
+      self._explicitscheme_dissipative = fvm_utils_compute.explicitscheme_dissipative
+      self._time_step = fvm_utils_compute.time_step
+      self._update_new_value = fvm_utils_compute.update_new_value
 
   def explicit_dissipative(self):
     self.var.compute_face_gradient()

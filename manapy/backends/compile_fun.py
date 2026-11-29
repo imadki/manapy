@@ -173,7 +173,7 @@ def _compile_numba(backend: str, func, signature, parallel=False, nogil=False):
     # -> chaque rang recompile en memoire (pas de load), revele le cout memoire brut.
     use_cache = os.environ.get("MANAPY_NUMBA_CACHE", "1") != "0"
     return numba.jit(signature, nopython=True, fastmath=False, cache=use_cache, parallel=parallel, nogil=nogil)(func)
-  elif backend == "cuda":
+  elif backend == "numba-cuda":
     from numba import cuda  # import paresseux : evite le scan CUDA sur noeud CPU
     return cuda.jit(signature, fastmath=True, device=True)(func)
   else:
@@ -313,6 +313,8 @@ _STRATEGIES = {
 def compile(func, backend="numba", parallel=False, skip_on_error=False, nogil=False):
   if backend == "python":
     return func
+  if backend not in ("numba", "numba-cuda"):
+    raise ValueError(f"Unsupported backend: {backend}")
   _ensure_local_cache_dir()
   _skip_numba_entrypoints()
   _warmup_jit()

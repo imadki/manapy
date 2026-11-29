@@ -252,15 +252,18 @@ def barthlimiter_3d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'floa
 
     for j in range(cell_faceid[i][-1]):
       face = cell_faceid[i][j]
-      if face_name[face] == 0 or face_name[face] > 10:
-        w_max = max(w_max, w_c[face_cellid[face][0]], w_c[face_cellid[face][1]])
-        w_min = min(w_min, w_c[face_cellid[face][0]], w_c[face_cellid[face][1]])
-      elif face_name[face] == 10:
-        w_max = max(w_max, w_c[face_cellid[face][0]], w_halo[face_haloid[face]])
-        w_min = min(w_min, w_c[face_cellid[face][0]], w_halo[face_haloid[face]])
+      name = face_name[face]
+      w_left = w_c[face_cellid[face, 0]]
+      if name == 0 or name > 10:
+        w_right = w_c[face_cellid[face, 1]]
+      elif name == 10:
+        w_right = w_halo[face_haloid[face]]
       else:
-        w_max = max(w_max, w_c[face_cellid[face][0]], w_ghost[face])
-        w_min = min(w_min, w_c[face_cellid[face][0]], w_ghost[face])
+        w_right = w_ghost[face]
+      w_max = w_left if w_left > w_max else w_max
+      w_max = w_right if w_right > w_max else w_max
+      w_min = w_left if w_left < w_min else w_min
+      w_min = w_right if w_right < w_min else w_min
 
     for j in range(cell_faceid[i][-1]):
       face = cell_faceid[i][j]
@@ -268,13 +271,11 @@ def barthlimiter_3d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'floa
       r_xyz2 = face_center[face][1] - cell_center[i][1]
       r_xyz3 = face_center[face][2] - cell_center[i][2]
       delta2 = w_x[i] * r_xyz1 + w_y[i] * r_xyz2 + w_z[i] * r_xyz3
-      psi_ij = 1.0
       if abs(delta2) >= 1e-10:
-        if delta2 > 0.0:
-          psi_ij = min(1.0, (w_max - w_c[i]) / delta2)
-        if delta2 < 0.0:
-          psi_ij = min(1.0, (w_min - w_c[i]) / delta2)
-      psi[i] = min(psi[i], psi_ij)
+        bound = w_max if delta2 > 0. else w_min
+        psi_ij = (bound - w_c[i]) / delta2
+        if psi_ij < psi[i]:
+          psi[i] = psi_ij
 
 
 def vanalbadalimiter_3d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'float[:]',
@@ -293,15 +294,18 @@ def vanalbadalimiter_3d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: '
 
     for j in range(cell_faceid[i][-1]):
       face = cell_faceid[i][j]
-      if face_name[face] == 0 or face_name[face] > 10:
-        w_max = max(w_max, w_c[face_cellid[face][0]], w_c[face_cellid[face][1]])
-        w_min = min(w_min, w_c[face_cellid[face][0]], w_c[face_cellid[face][1]])
-      elif face_name[face] == 10:
-        w_max = max(w_max, w_c[face_cellid[face][0]], w_halo[face_haloid[face]])
-        w_min = min(w_min, w_c[face_cellid[face][0]], w_halo[face_haloid[face]])
+      name = face_name[face]
+      w_left = w_c[face_cellid[face, 0]]
+      if name == 0 or name > 10:
+        w_right = w_c[face_cellid[face, 1]]
+      elif name == 10:
+        w_right = w_halo[face_haloid[face]]
       else:
-        w_max = max(w_max, w_c[face_cellid[face][0]], w_ghost[face])
-        w_min = min(w_min, w_c[face_cellid[face][0]], w_ghost[face])
+        w_right = w_ghost[face]
+      w_max = w_left if w_left > w_max else w_max
+      w_max = w_right if w_right > w_max else w_max
+      w_min = w_left if w_left < w_min else w_min
+      w_min = w_right if w_right < w_min else w_min
 
     for j in range(cell_faceid[i][-1]):
       face = cell_faceid[i][j]
@@ -309,11 +313,11 @@ def vanalbadalimiter_3d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: '
       r_xyz2 = face_center[face][1] - cell_center[i][1]
       r_xyz3 = face_center[face][2] - cell_center[i][2]
       delta2 = w_x[i] * r_xyz1 + w_y[i] * r_xyz2 + w_z[i] * r_xyz3
-      psi_ij = 1.0
       if abs(delta2) >= 1e-10:
         if delta2 > 0.0:
           y = (w_max - w_c[i]) / delta2
         else:
           y = (w_min - w_c[i]) / delta2
         psi_ij = (y * y + 2.0 * y) / (y * y + y + 2.0)
-      psi[i] = min(psi[i], psi_ij)
+        if psi_ij < psi[i]:
+          psi[i] = psi_ij

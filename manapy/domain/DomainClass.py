@@ -17,7 +17,7 @@ class Domain:
   PartitioningClass = Partitioning
   def __init__(self, local_domain: 'LocalDomain', backend=None):
     from manapy.backends import get_backend
-    self.backend = get_backend("cpu") if backend is None else (get_backend(backend) if isinstance(backend, str) else backend)
+    self.backend = get_backend() if backend is None else (get_backend(backend) if isinstance(backend, str) else backend)
     # Init
     self.rank = local_domain.rank
     self.size = local_domain.size
@@ -196,13 +196,15 @@ class Domain:
     self.backnodes = self._backnodes
     self.bounds = self._bounds
 
-    if self.backend.name == "gpu":
+    if self.backend.is_gpu:
       self._prepare_gpu_storage()
 
   def _prepare_gpu_storage(self):
     from manapy.backends.gpu import set_active_backend, GPUArray
     from manapy.comms import GPUNeighborCommunication
     set_active_backend(self.backend)
+    if self.backend.stream is None:
+      self.backend.init_stream()
     GPUArray.convert_to_gpu_array([self, self.cells, self.faces, self.nodes, self.halos, self.ghost])
     self.halo_comm = GPUNeighborCommunication(self.halo_comm, self.backend)
 
@@ -250,6 +252,9 @@ class Domain:
 
   @staticmethod
   def create_domain(mesh_path, dim, partitioning_method=Partitioning.Par_Nodal, recreate=True, backend=None):
+    from manapy.backends import get_backend
+
+    backend = get_backend() if backend is None else (get_backend(backend) if isinstance(backend, str) else backend)
     comm = MPI.COMM_WORLD
     rank = comm.Get_rank()
     size = comm.Get_size()
@@ -258,14 +263,15 @@ class Domain:
     # rank-0-only partitioning step). Keeps zero compilation at import while
     # staying barrier-safe.
     log_step.log("domain: compute.setup")
-    compute.setup(dim)
+    if not backend.uses_native_kernels and backend.name != "python":
+      compute.setup(dim)
     log_step.out("domain: compute.setup")
 
     if size == 1:
       if recreate == True or not Domain._all_local_mesh_files_exist(size):
         mesh = Mesh(mesh_path, dim, show_info=True)
         Domain._print_run_info(mesh_path, dim, size, partitioning_method, recreate, mesh)
-        partitioner = Partitioning(mesh)
+        partitioner = Partitioning(mesh, backend=backend)
         local_domain_data = partitioner.create_sub_domains()
         LocalDomainInterface.save_local_domains(local_domain_data, size)
         local_domain = LocalDomain(local_domain_data[0], rank, size, backend=backend)
@@ -287,7 +293,7 @@ class Domain:
             Domain._delete_local_domain_folder(size)
             mesh = Mesh(mesh_path, dim, show_info=True)
             Domain._print_run_info(mesh_path, dim, size, partitioning_method, recreate, mesh)
-            partitioner = Partitioning(mesh)
+            partitioner = Partitioning(mesh, backend=backend)
             partitioner.set_part_vert(size, partitioning_method)
             local_domains = partitioner.create_sub_domains()
             LocalDomainInterface.save_local_domains(local_domains, size)

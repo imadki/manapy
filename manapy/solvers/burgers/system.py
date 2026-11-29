@@ -57,7 +57,7 @@ class BurgersSolver:
     self.var.add_term("source")
 
     fvm_utils_compute.setup(self.dim, self.scheme)
-    if self.domain.backend.name == "gpu":
+    if self.domain.backend.is_gpu:
       raise NotImplementedError("Burgers solver is implemented for the CPU backend only")
     if self.dim == 2:
       self._explicitscheme_convective = fvm_utils_compute.explicitscheme_convective_2d

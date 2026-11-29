@@ -9,19 +9,20 @@ from manapy.comms.NeighborCommunication import NeighborCommunication
 import manapy.backends.types as types
 
 class LocalDomain:
+  compute = compute
 
   def __init__(self, local_domain_struct: 'LocalDomainInterface', rank: 'int', size: 'int', backend=None):
     if local_domain_struct is None:
       return
 
     from manapy.backends import get_backend
-    self.backend = get_backend("cpu") if backend is None else (get_backend(backend) if isinstance(backend, str) else backend)
+    self.backend = get_backend() if backend is None else (get_backend(backend) if isinstance(backend, str) else backend)
     self.rank = rank
     self.size = size
     self.dim = local_domain_struct.dim
     # Compile the dimension-specific domain kernels once (only the used dim).
     # Called uniformly on all ranks here to stay barrier-safe.
-    compute.setup(self.dim)
+    self.compute = compute.kernels_for(self.dim, self.backend)
     self.nodes = local_domain_struct.nodes
     self.cells = local_domain_struct.cells
     self.cells_type = local_domain_struct.cells_type
@@ -268,11 +269,11 @@ class LocalDomain:
     return halo_cells_comm, phy_faces_comm
 
   def _create_node_cellid(self, cells: 'int[:, :]', nb_nodes: 'int'):
-    return utils.create_node_cellid(cells, nb_nodes)
+    return utils.create_node_cellid(cells, nb_nodes, self.compute)
 
 
   def _create_cell_cellnid(self, cells: 'int[:, :]', node_cellid: 'int[:, :]'):
-    return utils.create_cell_cellnid(cells, node_cellid)
+    return utils.create_cell_cellnid(cells, node_cellid, self.compute)
 
 
   def _create_info(self,
@@ -293,7 +294,7 @@ class LocalDomain:
     cell_cellfid = np.zeros(shape=(nb_cells, max_cell_faceid + 1), dtype=types.np_int_type)
     faces_counter = np.zeros(shape=1, dtype=types.np_int_type)
 
-    compute.create_info(
+    self.compute.create_info(
       cells,
       node_cellid,
       cell_type,
@@ -323,9 +324,9 @@ class LocalDomain:
     cell_volume = np.zeros(shape=nb_cells, dtype=types.np_float_type)
     cell_center = np.zeros(shape=(nb_cells, 3), dtype=types.np_float_type)
     if self.dim == 2:
-      compute.compute_cell_center_volume_2d(cells, nodes, cell_volume, cell_center)
+      self.compute.compute_cell_center_volume_2d(cells, nodes, cell_volume, cell_center)
     else:
-      compute.compute_cell_center_volume_3d(cells, nodes, cell_volume, cell_center)
+      self.compute.compute_cell_center_volume_3d(cells, nodes, cell_volume, cell_center)
     return (
       cell_volume,
       cell_center
@@ -340,11 +341,11 @@ class LocalDomain:
     face_binormal = np.zeros(shape=0, dtype=types.np_float_type)
 
     if self.dim == 2:
-      compute.compute_face_info_2d(faces, nodes, face_cellid, cell_center, face_measure, face_center, face_normal)
+      self.compute.compute_face_info_2d(faces, nodes, face_cellid, cell_center, face_measure, face_center, face_normal)
     else:
       face_tangent = np.zeros(shape=(nb_faces, 3), dtype=types.np_float_type)
       face_binormal = np.zeros(shape=(nb_faces, 3), dtype=types.np_float_type)
-      compute.compute_face_info_3d(faces, nodes, face_cellid, cell_center, face_measure, face_center, face_normal, face_tangent, face_binormal)
+      self.compute.compute_face_info_3d(faces, nodes, face_cellid, cell_center, face_measure, face_center, face_normal, face_tangent, face_binormal)
     return (
       face_measure,
       face_center,
@@ -370,7 +371,7 @@ class LocalDomain:
       node_haloid = np.zeros(shape=(nb_nodes, self.max_node_haloid + 1), dtype=types.np_int_type)
       b_visited = np.zeros(shape=nb_halos, dtype=np.int8)
 
-      compute.create_halo_cells(cells, faces, node_halos, node_haloid, b_visited, cell_halonid, face_haloid)
+      self.compute.create_halo_cells(cells, faces, node_halos, node_haloid, b_visited, cell_halonid, face_haloid)
 
     return (
       cell_halonid,
@@ -398,9 +399,9 @@ class LocalDomain:
     if node_haloid.shape[0] != 0:
       node_name[node_haloid[:, -1] != 0] = 10
 
-    node_phyid = utils.create_node_phyid(phy_faces, nb_nodes)
+    node_phyid = utils.create_node_phyid(phy_faces, nb_nodes, self.compute)
 
-    compute.define_face_name(phy_faces, phy_faces_name, faces, node_phyid, face_haloid, face_oldname, face_name, phyid_to_faceid, face_to_phyid)
+    self.compute.define_face_name(phy_faces, phy_faces_name, faces, node_phyid, face_haloid, face_oldname, face_name, phyid_to_faceid, face_to_phyid)
 
     return (
       face_oldname,
@@ -418,7 +419,7 @@ class LocalDomain:
     # ---- bf_cellid
     bf_cellid = np.zeros(shape=(ghost_info_size, 2), dtype=types.np_int_type)
     intersect = np.zeros(shape=2, dtype=types.np_int_type)
-    compute.create_bf_cellid(phy_faces, node_cellid, phyid_to_faceid, cell_faceid, intersect, bf_cellid)
+    self.compute.create_bf_cellid(phy_faces, node_cellid, phyid_to_faceid, cell_faceid, intersect, bf_cellid)
 
     # Periodic faces (names 11/22/33/44/55/66) are NOT physical boundaries: their
     # partner cell is delivered through the (periodic) halo, so they must not get a
@@ -436,7 +437,7 @@ class LocalDomain:
     ghost_info_int = np.zeros(shape=(ghost_info_size, ghost_info_data_size_int), dtype=types.np_int_type)
 
 
-    compute.create_ghost_info(bf_cellid, cell_center, cell_faceid, cell_loctoglob, faces, nodes, face_oldname, face_normal, face_center, face_measure, ghost_info_int, ghost_info_flt, self.dim)
+    self.compute.create_ghost_info(bf_cellid, cell_center, cell_faceid, cell_loctoglob, faces, nodes, face_oldname, face_normal, face_center, face_measure, ghost_info_int, ghost_info_flt, self.dim)
 
     return ghost_info_int, ghost_info_flt
 
@@ -449,7 +450,7 @@ class LocalDomain:
     node_ghostid = np.zeros(shape=(self.nb_nodes, max_node_phyid + 1), dtype=types.np_int_type)
 
     ghost_i_visited = np.ones(shape=self.nb_faces, dtype=types.np_int_type) * -1
-    compute.create_ghost_tables(ghost_info_int, faces, cell_faceid, node_cellid, ghost_i_visited, node_ghostid, cell_ghostnid)
+    self.compute.create_ghost_tables(ghost_info_int, faces, cell_faceid, node_cellid, ghost_i_visited, node_ghostid, cell_ghostnid)
 
     return (
       node_ghostid,
@@ -539,7 +540,7 @@ class LocalDomain:
       cell_haloghostid = np.zeros(shape=(nb_cells, max_cell_halophyid + 1), dtype=types.np_int_type)
       node_haloghostid = np.zeros(shape=(nb_nodes, max_node_halophyid + 1), dtype=types.np_int_type)
       # It will also update ext_ghost_info_int[0] from cell_id to haloext of the cell
-      compute.create_halo_ghost_tables(ext_ghost_info_int, node_halophyid, cell_halophyid, node_haloid, halo_halosext, cell_haloghostid, node_haloghostid)
+      self.compute.create_halo_ghost_tables(ext_ghost_info_int, node_halophyid, cell_halophyid, node_haloid, halo_halosext, cell_haloghostid, node_haloghostid)
 
     return (
       cell_haloghostid,
@@ -602,9 +603,9 @@ class LocalDomain:
     face_f4 = np.zeros(shape=(self.nb_faces, self.dim), dtype=types.np_float_type)
 
     if self.dim == 2:
-      compute.face_gradient_info_2d(face_cellid, faces, face_to_phyid, ghost_info_flt, face_name, face_normal, cell_center, halo_centvol, face_haloid, nodes, face_air_diamond, face_param1, face_param2, face_param3, face_param4, face_f1, face_f2, face_f3, face_f4, cell_shift)
+      self.compute.face_gradient_info_2d(face_cellid, faces, face_to_phyid, ghost_info_flt, face_name, face_normal, cell_center, halo_centvol, face_haloid, nodes, face_air_diamond, face_param1, face_param2, face_param3, face_param4, face_f1, face_f2, face_f3, face_f4, cell_shift)
     else:
-      compute.face_gradient_info_3d(face_cellid, faces, face_to_phyid, ghost_info_flt, face_name, face_normal, cell_center, halo_centvol, face_haloid, nodes, face_air_diamond, face_param1, face_param2, face_param3, face_f1, face_f2, cell_shift)
+      self.compute.face_gradient_info_3d(face_cellid, faces, face_to_phyid, ghost_info_flt, face_name, face_normal, cell_center, halo_centvol, face_haloid, nodes, face_air_diamond, face_param1, face_param2, face_param3, face_f1, face_f2, cell_shift)
 
     return (
       face_air_diamond,
@@ -625,7 +626,7 @@ class LocalDomain:
     face_fv_corry = np.zeros(shape=self.nb_faces, dtype=types.np_float_type)
     face_fv_corrz = np.zeros(shape=self.nb_faces, dtype=types.np_float_type)
     face_fv_weight_left = np.zeros(shape=self.nb_faces, dtype=types.np_float_type)
-    compute.fv_face_geometry(face_cellid, face_name, face_normal, face_center, face_haloid, cell_center, halo_centvol, cell_shift, face_fv_coeff, face_fv_corrx, face_fv_corry, face_fv_corrz, face_fv_weight_left)
+    self.compute.fv_face_geometry(face_cellid, face_name, face_normal, face_center, face_haloid, cell_center, halo_centvol, cell_shift, face_fv_coeff, face_fv_corrx, face_fv_corry, face_fv_corrz, face_fv_weight_left)
 
     return (
       face_fv_coeff,
@@ -646,9 +647,9 @@ class LocalDomain:
     node_number = np.zeros(self.nb_nodes, dtype=types.np_int_type)
 
     if self.dim == 2:
-      compute.variables_2d(cell_center, node_cellid, node_haloid, node_ghostid, node_haloghostid, node_periodicid, nodes, node_oldname, ghost_info_flt, ext_ghost_info_flt, halo_centvol, node_R_x, node_R_y, node_lambda_x, node_lambda_y, node_number, cell_shift)
+      self.compute.variables_2d(cell_center, node_cellid, node_haloid, node_ghostid, node_haloghostid, node_periodicid, nodes, node_oldname, ghost_info_flt, ext_ghost_info_flt, halo_centvol, node_R_x, node_R_y, node_lambda_x, node_lambda_y, node_number, cell_shift)
     else:
-      compute.variables_3d(cell_center, node_cellid, node_haloid, node_ghostid, node_haloghostid, node_periodicid, nodes, node_oldname, ghost_info_flt, ext_ghost_info_flt, halo_centvol, node_R_x, node_R_y, node_R_z, node_lambda_x, node_lambda_y, node_lambda_z, node_number, cell_shift)
+      self.compute.variables_3d(cell_center, node_cellid, node_haloid, node_ghostid, node_haloghostid, node_periodicid, nodes, node_oldname, ghost_info_flt, ext_ghost_info_flt, halo_centvol, node_R_x, node_R_y, node_R_z, node_lambda_x, node_lambda_y, node_lambda_z, node_number, cell_shift)
 
     return (
       node_R_x,
@@ -663,14 +664,14 @@ class LocalDomain:
   def _create_normal_face_of_cell(self, cell_center: 'float[:,:]', face_center: 'float[:,:]', cell_faceid: 'int[:,:]', face_normal: 'float[:,:]'):
 
     cell_nf = np.zeros(shape=(self.nb_cells, self.max_cell_faceid, 3), dtype=types.np_float_type)
-    compute.create_normal_face_of_cell(cell_center, face_center, cell_faceid, face_normal, cell_nf)
+    self.compute.create_normal_face_of_cell(cell_center, face_center, cell_faceid, face_normal, cell_nf)
     return cell_nf
 
   def _dist_ortho_function_2d(self, d_innerfaces: 'int[:]', d_boundaryfaces: 'int[:]', face_cellid: 'int[:,:]', cell_center: 'float[:,:]', face_center: 'float[:,:]', face_normal: 'float[:,:]'):
 
     face_dist_ortho = np.zeros(shape=self.nb_faces, dtype=types.np_float_type)
     if self.dim == 2:
-      compute.dist_ortho_function_2d(d_innerfaces, d_boundaryfaces, face_cellid, cell_center, face_center, face_normal, face_dist_ortho)
+      self.compute.dist_ortho_function_2d(d_innerfaces, d_boundaryfaces, face_cellid, cell_center, face_center, face_normal, face_dist_ortho)
     return face_dist_ortho
 
   def _build_periodic_samerank(self):
@@ -716,7 +717,7 @@ class LocalDomain:
     if self.dim == 3:
       fdirs.append((55, 66, 0, 1, 2, Lz))
     for (name_lo, name_hi, t0, t1, sax, L) in fdirs:
-      r = compute.pair_periodic_faces(self.face_name, self.face_center,
+      r = self.compute.pair_periodic_faces(self.face_name, self.face_center,
                                       self.face_cellid, self.cell_shift, nmin,
                                       name_lo, name_hi, t0, t1, sax, L, dtol)
       if r < 0:
@@ -732,17 +733,17 @@ class LocalDomain:
     # single node_oldname tag caused. Width 3*node_cellid gives room for up to 3
     # directions of partners.
     node_bits = np.zeros(self.nb_nodes, dtype=types.np_int_type)
-    compute.node_periodic_bits(self.faces, self.face_name, node_bits)
+    self.compute.node_periodic_bits(self.faces, self.face_name, node_bits)
     npid = np.zeros((self.nb_nodes, 3 * self.node_cellid.shape[1]),
                     dtype=types.np_int_type)
     node_fill = np.zeros(self.nb_nodes, dtype=types.np_int_type)
     # bits: 1=x-lo(11) 2=x-hi(22) 4=y-hi(33) 8=y-lo(44) 16=z-lo(55) 32=z-hi(66)
-    compute.accum_periodic_dir(node_bits, self.nodes, self.node_cellid, npid,
+    self.compute.accum_periodic_dir(node_bits, self.nodes, self.node_cellid, npid,
                                node_fill, nmin, 1, 2, 1, t2, dtol)   # x -> (y[,z])
-    compute.accum_periodic_dir(node_bits, self.nodes, self.node_cellid, npid,
+    self.compute.accum_periodic_dir(node_bits, self.nodes, self.node_cellid, npid,
                                node_fill, nmin, 8, 4, 0, t2, dtol)   # y -> (x[,z])
     if self.dim == 3:
-      compute.accum_periodic_dir(node_bits, self.nodes, self.node_cellid, npid,
+      self.compute.accum_periodic_dir(node_bits, self.nodes, self.node_cellid, npid,
                                  node_fill, nmin, 16, 32, 0, 1, dtol)  # z -> (x,y)
     if np.any(node_fill > 0):
       self.node_periodicid = npid

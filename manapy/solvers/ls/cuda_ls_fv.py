@@ -17,7 +17,7 @@ Parallelisation:
 
 Kernels are dimension-generic (they use the full face_normal[:, 0:3]), so they
 work for both 2D and 3D. Imported lazily by LinearSolver only when
-domain.backend.name == "gpu" and the scheme is fv / fv_corrected.
+domain.backend.is_gpu is true and the scheme is fv / fv_corrected.
 """
 import math
 

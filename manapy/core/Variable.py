@@ -360,6 +360,7 @@ class Variable:
 
           bc.constNH = valueface
           bc.constNHNode = valuenode
+          bc.constNHGhost = valuehalo
 
           bc.BCvalueface = self.cell
           bc.BCvaluenode = self.node
@@ -407,7 +408,7 @@ class Variable:
     neumannNHfaces = np.asarray(neumannNHfaces, dtype=types.np_int_type)
     BCneumannNH = np.asarray(BCneumannNH, dtype=types.np_int_type)
 
-    if self.backend.name == "gpu":
+    if self.backend.is_gpu:
       neumannfaces = self.backend.asarray(neumannfaces, types.np_int_type)
       BCneumann = self.backend.asarray(BCneumann, types.np_int_type)
       dirichletfaces = self.backend.asarray(dirichletfaces, types.np_int_type)
@@ -420,7 +421,7 @@ class Variable:
         if bc is None:
           continue
         for attr in ("BCvalueface", "BCvaluenode", "BCvaluehalo",
-                     "constNH", "constNHNode"):
+                     "constNH", "constNHNode", "constNHGhost"):
           value = getattr(bc, attr, None)
           if isinstance(value, np.ndarray):
             key = id(value)
@@ -557,8 +558,12 @@ class Variable:
       BC.func_ghost(BC.BCvalueface, self.ghost, self._domain.faces.cellid,
                      BC.BCfaces,
                      BC.constNH, self._domain.faces.dist_ortho)
+      halo_constant = BC.constNHNode
+      if self.backend.uses_native_kernels and BC.BCtype == "neumannNH":
+        halo_constant = BC.constNHGhost
       BC.func_haloghost(BC.BCvaluehalo, self.haloghost, self._domain.nodes.haloghostid,
-                         self._domain.ghost.ext_info_int, self._domain.ghost.ext_info_flt, BC.BCtypeindex, self._domain.halonodes, BC.constNHNode)
+                         self._domain.ghost.ext_info_int, self._domain.ghost.ext_info_flt,
+                         BC.BCtypeindex, self._domain.halonodes, halo_constant)
 
     # Coupled slip walls: apply the reflection on the whole velocity group that
     # auto-registered on the domain (in creation order u, v[, w]).

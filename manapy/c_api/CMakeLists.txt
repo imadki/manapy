@@ -1,4 +1,10 @@
 cmake_minimum_required(VERSION 3.17)
+
+option(MANAPY_BUILD_COMPUTE "Build the C++ and CUDA kernels for Manapy" OFF)
+if(MANAPY_BUILD_COMPUTE)
+  include(compute.cmake)
+  return()
+endif()
 project(manapy_part LANGUAGES C CXX)
 
 # =========================================================

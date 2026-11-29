@@ -1,6 +1,8 @@
 import numpy as np
 from mpi4py import MPI
 
+from manapy.api.mesh import _set_field_values
+
 from manapy.core.Variable import Variable
 from manapy.solvers.advec.system import AdvectionSolver
 from manapy.solvers.advecdiff.system import AdvectionDiffusionSolver
@@ -21,12 +23,12 @@ def _to_velocity(val, domain, name=""):
   var = Variable(domain=domain, name=name)
   if callable(val):
     c = domain.cells.center
-    var.cell[:] = val(c[:, 0], c[:, 1], c[:, 2])
+    _set_field_values(domain.backend, var.cell, val(c[:, 0], c[:, 1], c[:, 2]))
     f = domain.faces.center
-    var.face[:] = val(f[:, 0], f[:, 1], f[:, 2])
+    _set_field_values(domain.backend, var.face, val(f[:, 0], f[:, 1], f[:, 2]))
   else:
-    var.cell[:] = float(val)
-    var.face[:] = float(val)
+    domain.backend.assign(var.cell, float(val))
+    domain.backend.assign(var.face, float(val))
   return var
 
 
@@ -43,9 +45,9 @@ def _save(domain, variables, names, dt, time, niter, miter, mode):
       var.update_halo_value()
       var.update_ghost_value()
       var.interpolate_celltonode()
-      vals.append(var.node)
+      vals.append(domain.backend.to_host(var.node))
     else:
-      vals.append(var.cell)
+      vals.append(domain.backend.to_host(var.cell))
   if mode == "node":
     domain.save_on_node_multi(names, vals, dt, time, niter, miter)
   else:
@@ -88,7 +90,7 @@ class _ExplicitModel:
       cc = domain.cells.center
 
       def _refresh_exact(t):
-        exact_var.cell[:] = exact(cc[:, 0], cc[:, 1], cc[:, 2], t)
+        _set_field_values(domain.backend, exact_var.cell, exact(cc[:, 0], cc[:, 1], cc[:, 2], t))
 
       out_vars = out_vars + [exact_var]
       out_names = out_names + [base + "_exact"]
@@ -111,7 +113,7 @@ class _ExplicitModel:
 
     if exact_var is not None:
       _refresh_exact(time)
-      err = np.asarray(self._var.cell) - np.asarray(exact_var.cell)
+      err = domain.backend.to_host(self._var.cell) - domain.backend.to_host(exact_var.cell)
       vol = np.asarray(domain.cells.volume)
       num = COMM.allreduce(float(np.sum(vol * err * err)), op=MPI.SUM)
       den = COMM.allreduce(float(np.sum(vol)), op=MPI.SUM)

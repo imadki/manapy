@@ -119,34 +119,34 @@ def barthlimiter_2d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'floa
                     psi: 'float[:]', face_cellid: 'int[:,:]', cell_faceid: 'int[:,:]',
                     face_name: 'int[:]', face_haloid: 'int[:]', cell_center: 'float[:,:]',
                     face_center: 'float[:,:]'):
-  val = 1.0
   for i in range(start, w_c.shape[0], stride):
-    psi[i] = val
+    psi[i] = 1.0
     w_max = w_c[i]
     w_min = w_c[i]
     for j in range(cell_faceid[i][-1]):
       face = cell_faceid[i][j]
-      if face_name[face] == 0 or face_name[face] > 10:
-        w_max = max(w_max, w_c[face_cellid[face][0]], w_c[face_cellid[face][1]])
-        w_min = min(w_min, w_c[face_cellid[face][0]], w_c[face_cellid[face][1]])
-      elif face_name[face] == 1 or face_name[face] == 2 or face_name[face] == 3 or face_name[face] == 4:
-        w_max = max(w_max, w_c[face_cellid[face][0]], w_ghost[face])
-        w_min = min(w_min, w_c[face_cellid[face][0]], w_ghost[face])
+      name = face_name[face]
+      w_left = w_c[face_cellid[face, 0]]
+      if name == 0 or name > 10:
+        w_right = w_c[face_cellid[face, 1]]
+      elif 1 <= name <= 4:
+        w_right = w_ghost[face]
       else:
-        w_max = max(w_max, w_c[face_cellid[face][0]], w_halo[face_haloid[face]])
-        w_min = min(w_min, w_c[face_cellid[face][0]], w_halo[face_haloid[face]])
+        w_right = w_halo[face_haloid[face]]
+      w_max = w_left if w_left > w_max else w_max
+      w_max = w_right if w_right > w_max else w_max
+      w_min = w_left if w_left < w_min else w_min
+      w_min = w_right if w_right < w_min else w_min
     for j in range(cell_faceid[i][-1]):
       face = cell_faceid[i][j]
       r_xyz1 = face_center[face][0] - cell_center[i][0]
       r_xyz2 = face_center[face][1] - cell_center[i][1]
       delta2 = w_x[i] * r_xyz1 + w_y[i] * r_xyz2
-      psi_ij = 1.0
       if abs(delta2) >= 1e-8:
-        if delta2 > 0.:
-          psi_ij = min(val, (w_max - w_c[i]) / delta2)
-        if delta2 < 0.:
-          psi_ij = min(val, (w_min - w_c[i]) / delta2)
-      psi[i] = min(psi[i], psi_ij)
+        bound = w_max if delta2 > 0. else w_min
+        psi_ij = (bound - w_c[i]) / delta2
+        if psi_ij < psi[i]:
+          psi[i] = psi_ij
 
 
 def vanalbadalimiter_2d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'float[:]',
@@ -161,35 +161,37 @@ def vanalbadalimiter_2d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: '
   # "clipping" smooth extrema (Barth's min(1,y) kills the 2nd order there) -> much
   # smoother convergence, while staying bounded (<= 1). Drop-in for barthlimiter_2d
   # (identical signature); selected by Variable(limiter='vanalbada').
-  val = 1.0
   for i in range(start, w_c.shape[0], stride):
-    psi[i] = val
+    psi[i] = 1.0
     w_max = w_c[i]
     w_min = w_c[i]
     for j in range(cell_faceid[i][-1]):
       face = cell_faceid[i][j]
-      if face_name[face] == 0 or face_name[face] > 10:
-        w_max = max(w_max, w_c[face_cellid[face][0]], w_c[face_cellid[face][1]])
-        w_min = min(w_min, w_c[face_cellid[face][0]], w_c[face_cellid[face][1]])
-      elif face_name[face] == 1 or face_name[face] == 2 or face_name[face] == 3 or face_name[face] == 4:
-        w_max = max(w_max, w_c[face_cellid[face][0]], w_ghost[face])
-        w_min = min(w_min, w_c[face_cellid[face][0]], w_ghost[face])
+      name = face_name[face]
+      w_left = w_c[face_cellid[face, 0]]
+      if name == 0 or name > 10:
+        w_right = w_c[face_cellid[face, 1]]
+      elif 1 <= name <= 4:
+        w_right = w_ghost[face]
       else:
-        w_max = max(w_max, w_c[face_cellid[face][0]], w_halo[face_haloid[face]])
-        w_min = min(w_min, w_c[face_cellid[face][0]], w_halo[face_haloid[face]])
+        w_right = w_halo[face_haloid[face]]
+      w_max = w_left if w_left > w_max else w_max
+      w_max = w_right if w_right > w_max else w_max
+      w_min = w_left if w_left < w_min else w_min
+      w_min = w_right if w_right < w_min else w_min
     for j in range(cell_faceid[i][-1]):
       face = cell_faceid[i][j]
       r_xyz1 = face_center[face][0] - cell_center[i][0]
       r_xyz2 = face_center[face][1] - cell_center[i][1]
       delta2 = w_x[i] * r_xyz1 + w_y[i] * r_xyz2
-      psi_ij = 1.0
       if abs(delta2) >= 1e-8:
         if delta2 > 0.:
           y = (w_max - w_c[i]) / delta2
         else:
           y = (w_min - w_c[i]) / delta2
         psi_ij = (y * y + 2.0 * y) / (y * y + y + 2.0)
-      psi[i] = min(psi[i], psi_ij)
+        if psi_ij < psi[i]:
+          psi[i] = psi_ij
 
 
 def centertovertex_2d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'float[:]',

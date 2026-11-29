@@ -75,7 +75,7 @@ class Boundary:
 
     self.constNH = np.zeros(1, dtype=types.np_float_type)
     self.constNHNode = np.zeros(1, dtype=types.np_float_type)
-    if self.backend.name == "gpu":
+    if self.backend.is_gpu:
       from manapy.backends.gpu import GPUArray
       self.constNH = GPUArray(self.constNH)
       self.constNHNode = GPUArray(self.constNHNode)

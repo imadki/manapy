@@ -12,6 +12,8 @@ differences ("cas majeurs") :
 Le cache CPU fonctionne nativement : le corps est une vraie fonction de fichier,
 donc numba.njit(cache=True) (dans compile_fun) peut l'ecrire sur disque.
 """
+from types import FunctionType
+
 import numpy as np
 
 import manapy.backends.types as types
@@ -20,7 +22,7 @@ from manapy.backends.compile_fun import compile as _compile
 
 
 class CPUBackend(Backend):
-  name = "cpu"
+  name = "numba"
 
   def __init__(self, float_precision=None, int_precision=None, cache=True, **kwargs):
     super().__init__(float_precision or types.FLOAT_TYPE,
@@ -38,10 +40,10 @@ class CPUBackend(Backend):
   def make_gridstride_kernel(self, body, size_arg=None, parallel=False):
     """Cote CPU on itere tout en une passe : le wrapper appelle le corps njit
     avec (start=0, stride=1). `size_arg` est ignore (utile seulement au GPU)."""
-    njit_body = _compile(body, backend="numba", parallel=parallel)
+    kernel = self.compile_kernel(body, parallel=parallel)
 
     def wrapper(*args):
-      njit_body(0, 1, *args)
+      kernel(0, 1, *args)
 
     return wrapper
 
@@ -72,3 +74,16 @@ class CPUBackend(Backend):
 
   def copy(self, dst, src):
     dst[:] = src
+
+
+class PythonBackend(CPUBackend):
+  name = "python"
+
+  def compile_kernel(self, func, **kwargs):
+    return func
+
+
+def python_kernel(func, **dependencies):
+  """Bind interpreted helpers without changing the Numba module globals."""
+  namespace = dict(func.__globals__, **dependencies)
+  return FunctionType(func.__code__, namespace, func.__name__, func.__defaults__, func.__closure__)

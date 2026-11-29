@@ -18,17 +18,22 @@ def _detect_dim(filename):
   return 2
 
 
+def _set_field_values(backend, field, value):
+  if np.isscalar(value):
+    backend.assign(field, float(value))
+  else:
+    data = np.asarray(value, dtype=field.dtype)
+    backend.copy(field, np.ascontiguousarray(np.broadcast_to(data, field.shape)))
+
+
 def _apply_init(var, domain, init):
-  """Set a Variable's cell values from a constant, a callable f(x,y,z), or an array."""
+  """Set the field from a value, an array or a function evaluated at cell centres."""
   if init is None:
     return
   if callable(init):
     c = domain.cells.center
-    var.cell[:] = init(c[:, 0], c[:, 1], c[:, 2])
-  elif np.isscalar(init):
-    var.cell[:] = float(init)
-  else:
-    var.cell[:] = np.asarray(init)
+    init = init(c[:, 0], c[:, 1], c[:, 2])
+  _set_field_values(domain.backend, var.cell, init)
 
 
 def _parse_bc(bc):
@@ -56,7 +61,7 @@ class Mesh:
   ----------
   filename     : path to the mesh file (.msh)
   dim          : 2 or 3; auto-detected from the file when None
-  backend      : passed to Domain.create_domain (None = manapy default)
+  backend      : python, numba, numba-cuda, cpp or cpp-cuda (default numba)
   partitioning : a Partitioning.* method (default Par_Nodal)
   recreate     : rebuild the local partition files (default True)
 

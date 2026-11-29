@@ -11,6 +11,7 @@ from manapy.backends.types import FLOAT_TYPE
 import manapy.solvers.advecdiff.fvm_utils_compute as fvm_utils_compute
 
 from manapy.core.Variable import Variable
+from manapy.solvers.advec.fvm_utils_compute import SCHEME_IDS
 
 
 class AdvectionDiffusionSolver:
@@ -77,10 +78,32 @@ class AdvectionDiffusionSolver:
     self.var.add_term("source")
 
 
-    fvm_utils_compute.setup(self.dim, self.scheme)
-    if self.domain.backend.name == "gpu":
+    backend = self.domain.backend
+    convective = f"explicitscheme_convective_{self.dim}d"
+    if backend.uses_native_kernels:
+      native_convective = backend.native_kernel("solvers.advecdiff", convective)
+      scheme_id = SCHEME_IDS[self.scheme]
+
+      def convective_with_scheme(*args):
+        return native_convective(*args, scheme_id)
+
+      self._explicitscheme_convective = convective_with_scheme
+      self._explicitscheme_dissipative = backend.native_kernel("solvers.advecdiff", "explicitscheme_dissipative")
+      self._time_step = backend.native_kernel("solvers.advecdiff", "time_step")
+      self._update_new_value = backend.native_kernel("solvers.utils", "update_new_value")
+    elif backend.name == "python":
+      from manapy.backends.cpu.cpu_backend import python_kernel
+
+      self._explicitscheme_convective = python_kernel(
+        getattr(fvm_utils_compute, "_" + convective),
+        _compute_flux=fvm_utils_compute._FLUX_BODIES[self.scheme],
+      )
+      self._explicitscheme_dissipative = fvm_utils_compute._explicitscheme_dissipative
+      self._time_step = fvm_utils_compute._time_step
+      self._update_new_value = fvm_utils_compute._update_new_value
+    elif backend.is_gpu:
       if self.dim != 2:
-        raise NotImplementedError("AdvectionDiffusion GPU is implemented for 2D only")
+        raise NotImplementedError("AdvectionDiffusion with Numba CUDA is implemented for 2D only")
       from manapy.solvers.advecdiff.cuda_fvm_utils import (
         get_kernel_explicitscheme_convective_2d,
         get_kernel_explicitscheme_dissipative,
@@ -92,10 +115,8 @@ class AdvectionDiffusionSolver:
       self._time_step = get_kernel_time_step()
       self._update_new_value = get_kernel_update_new_value()
     else:
-      if self.dim == 2:
-        self._explicitscheme_convective = fvm_utils_compute.explicitscheme_convective_2d
-      elif self.dim == 3:
-        self._explicitscheme_convective = fvm_utils_compute.explicitscheme_convective_3d
+      fvm_utils_compute.setup(self.dim, self.scheme)
+      self._explicitscheme_convective = getattr(fvm_utils_compute, convective)
       self._explicitscheme_dissipative = fvm_utils_compute.explicitscheme_dissipative
       self._time_step = fvm_utils_compute.time_step
       self._update_new_value = fvm_utils_compute.update_new_value

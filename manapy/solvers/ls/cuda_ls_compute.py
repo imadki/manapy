@@ -14,7 +14,7 @@ Parallelisation:
     non-deterministic, which is harmless: Ginkgo read_distributed and scipy
     csr_matrix both SUM duplicate (row,col) entries and ignore triplet order).
 
-This file is imported lazily by LinearSolver only when domain.backend.name=="gpu".
+LinearSolver imports this file lazily for GPU backends.
 """
 from numba import cuda
 

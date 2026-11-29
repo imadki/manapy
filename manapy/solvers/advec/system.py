@@ -59,25 +59,37 @@ class AdvectionSolver:
     self.var.add_term("dissipative")
     self.var.add_term("source")
 
-    fvm_utils_compute.setup(self.dim, self.scheme)
-    if self.domain.backend.name == "gpu":
+    backend = self.domain.backend
+    convective = f"explicitscheme_convective_{self.dim}d"
+    if backend.uses_native_kernels:
+      self._explicitscheme_convective = backend.native_kernel("solvers.advec", convective)
+      self._time_step = backend.native_kernel("solvers.advec", "time_step")
+      self._update_new_value = backend.native_kernel("solvers.utils", "update_new_value")
+    elif backend.name == "python":
+      from manapy.backends.cpu.cpu_backend import python_kernel
+
+      self._explicitscheme_convective = python_kernel(
+        getattr(fvm_utils_compute, "_" + convective),
+        _numerical_flux=fvm_utils_compute._numerical_flux_body,
+      )
+      self._time_step = fvm_utils_compute._time_step
+      self._update_new_value = fvm_utils_compute._update_new_value
+    elif backend.is_gpu:
       from manapy.solvers.advec.cuda_fvm_utils import (
         get_kernel_explicitscheme_convective_2d,
         get_kernel_explicitscheme_convective_3d,
         get_kernel_time_step,
         get_kernel_update_new_value,
       )
-      if self.dim == 2:
-        self._explicitscheme_convective = get_kernel_explicitscheme_convective_2d()
-      else:
-        self._explicitscheme_convective = get_kernel_explicitscheme_convective_3d()
+
+      factory = (get_kernel_explicitscheme_convective_2d if self.dim == 2
+                 else get_kernel_explicitscheme_convective_3d)
+      self._explicitscheme_convective = factory()
       self._time_step = get_kernel_time_step()
       self._update_new_value = get_kernel_update_new_value()
     else:
-      if self.dim == 2:
-        self._explicitscheme_convective = fvm_utils_compute.explicitscheme_convective_2d
-      elif self.dim == 3:
-        self._explicitscheme_convective = fvm_utils_compute.explicitscheme_convective_3d
+      fvm_utils_compute.setup(self.dim, self.scheme)
+      self._explicitscheme_convective = getattr(fvm_utils_compute, convective)
       self._time_step = fvm_utils_compute.time_step
       self._update_new_value = fvm_utils_compute.update_new_value
 

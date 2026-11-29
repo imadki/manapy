@@ -12,8 +12,8 @@ class Partitioning:
   Par_Graph_K_Way = 0
   Par_Dual = 1 # n_common=3 by default
   Par_Nodal = 2
-  def __init__(self, mesh: 'Mesh'):
-    compute.setup(mesh.dim)
+  def __init__(self, mesh: 'Mesh', backend=None):
+    self.compute = compute.kernels_for(mesh.dim, backend)
     self.nodes = mesh.points
     self.cells = mesh.cells
     self.cells_type = mesh.cells_type
@@ -26,10 +26,10 @@ class Partitioning:
     self.nb_nodes = types.np_int_type(len(self.nodes))
     self.nb_cells = types.np_int_type(len(self.cells))
     self.nb_phy_faces = types.np_int_type(len(self.phy_faces))
-    self.node_cellid = utils.create_node_cellid(self.cells, self.nb_nodes)
-    self.node_phyid = utils.create_node_phyid(self.phy_faces, self.nb_nodes)
+    self.node_cellid = utils.create_node_cellid(self.cells, self.nb_nodes, self.compute)
+    self.node_phyid = utils.create_node_phyid(self.phy_faces, self.nb_nodes, self.compute)
 
-    (max_node_phyid, max_cell_phyid) = utils.get_max_phyid(len(self.cells), self.phy_faces, self.node_cellid, self.node_phyid)
+    (max_node_phyid, max_cell_phyid) = utils.get_max_phyid(len(self.cells), self.phy_faces, self.node_cellid, self.node_phyid, self.compute)
     self.max_node_phyid = types.np_int_type(max_node_phyid)
     self.max_cell_phyid = types.np_int_type(max_cell_phyid)
     # Initialized when calling one of these functions (make_n_part_graph_k_way, make_n_part_mesh_dual, make_n_part_mesh_nodal)
@@ -56,7 +56,7 @@ class Partitioning:
   def make_n_part_graph_k_way(self, nb_parts):
     if nb_parts <= 1:
       return
-    cell_cellfid = utils.create_cellfid(self.cells, self.node_cellid, self.cells_type, self.max_cell_faceid, self.max_face_nodeid)
+    cell_cellfid = utils.create_cellfid(self.cells, self.node_cellid, self.cells_type, self.max_cell_faceid, self.max_face_nodeid, self.compute)
     part_vert = manapy_c_api.make_n_part_graph_k_way(cell_cellfid, nb_parts)
     return self._remap_part_vert(part_vert, nb_parts)
 
@@ -87,7 +87,7 @@ class Partitioning:
     local_domains = LocalDomainInterface.new_local_domains(1)
     local_domain = local_domains[0]
 
-    node_oldname = utils.define_node_oldname(self.phy_faces, self.phy_faces_name, self.nb_nodes)
+    node_oldname = utils.define_node_oldname(self.phy_faces, self.phy_faces_name, self.nb_nodes, self.compute)
 
     local_domain.nodes = self.nodes
     local_domain.cells = self.cells

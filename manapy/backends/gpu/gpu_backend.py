@@ -49,7 +49,8 @@ def _make_size_resolver(size_arg):
 
 
 class GPUBackend(Backend):
-  name = "gpu"
+  name = "numba-cuda"
+  is_gpu = True
 
   def __init__(self, float_precision=None, int_precision=None, cache=True,
                nb_blocks=32, nb_threads=32, free=False):

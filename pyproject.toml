@@ -39,6 +39,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+cpp = ["manapy-compute>=0.1.0,<0.2"]
+cpp-cuda = ["manapy-compute>=0.1.0,<0.2", "cupy-cuda12x>=13,<15"]
 dev = [
     "build>=1.2,<2",
     "pytest>=8,<10",

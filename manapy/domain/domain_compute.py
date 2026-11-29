@@ -1711,3 +1711,49 @@ def setup(dim):
       raise ValueError(f"Unsupported dimension: {dim}")
 
     _dims_done.add(dim)
+
+
+
+def kernels_for(dim, backend=None):
+  """Resolve host-side geometry kernels for one domain."""
+  if backend is not None and backend.uses_native_kernels:
+    return _NativeDomainKernels(backend.native.domain)
+  if backend is not None and backend.name == "python":
+    return _python_domain_kernels()
+
+  import sys
+  setup(dim)
+  return sys.modules[__name__]
+
+
+class _NativeDomainKernels:
+  def __init__(self, module):
+    self._module = module
+
+  def __getattr__(self, name):
+    return getattr(self._module, name)
+
+  def compute_cell_center_volume_2d(self, cells, nodes, area, center):
+    return self._module.compute_cell_center_area_2d(cells, nodes, area, center)
+
+  def create_cellfid(self, cells, node_cellid, cell_type, max_cell_faceid, max_face_nodeid, cell_cellfid):
+    return self._module.create_cellfid(cells, node_cellid, cell_type, cell_cellfid)
+
+
+def _python_domain_kernels():
+  # The Numba setup rebinds helper names in this module. Give pure Python
+  # kernels their own globals so selecting Python after Numba stays interpreted.
+  from types import FunctionType, SimpleNamespace
+
+  namespace = globals().copy()
+  exported = {}
+  for name, value in list(namespace.items()):
+    source = getattr(value, "py_func", value)
+    if name.startswith("_") and isinstance(source, FunctionType) and source.__module__ == __name__:
+      namespace[name] = FunctionType(
+        source.__code__, namespace, name, source.__defaults__, source.__closure__
+      )
+      exported[name[1:]] = namespace[name]
+  exported["compute_cell_center_volume_2d"] = compute_cell_center_volume_2d
+  exported["compute_cell_center_volume_3d"] = compute_cell_center_volume_3d
+  return SimpleNamespace(**exported)

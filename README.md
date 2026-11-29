@@ -9,7 +9,7 @@ few lines.
 ## Features
 
 - Finite-volume operators on unstructured / hybrid / periodic 2D and 3D meshes.
-- Unified **CPU (Numba) and GPU (CUDA)** backends — kernels are written once.
+- Runtime selection of Python, Numba, C++, Numba CUDA, or C++ CUDA kernels.
 - Distributed **MPI** domain decomposition with halo exchange.
 - Distributed linear solvers via **PETSc**, **MUMPS**, **Ginkgo**, or **SciPy**.
 - Built-in solvers: advection, advection–diffusion, Burgers, diffusion / Poisson
@@ -60,6 +60,34 @@ model.run(T=0.25, output_every=10)
 
 Run it in parallel with `mpirun -n 4 python quickstart.py` — no code change
 needed.
+
+## Compute backends
+
+Pass `backend=` to `Mesh`, `Mesh.rectangle`, or `Domain.create_domain`. For example,
+`Mesh("square.msh", backend="cpp-cuda")` selects the compiled CUDA kernels.
+
+| `backend` | Device | Kernel compilation |
+| --- | --- | --- |
+| `python` | CPU | Interpreted |
+| `numba` (default) | CPU | Numba JIT |
+| `numba-cuda` | NVIDIA GPU | Numba CUDA JIT |
+| `cpp` | CPU | C++ at build time |
+| `cpp-cuda` | NVIDIA GPU | CUDA C++ at build time |
+
+Install `manapy[cpp]` or `manapy[cpp-cuda]` to use the corresponding native
+package. The native bindings cover domain setup, field and boundary operations,
+advection, diffusion, and advection-diffusion. Mesh partitioning uses `manapy-part`
+for all backends. The Numba CUDA advection-diffusion solver supports 2D upwind.
+
+To build the native modules from this checkout, use CMake 3.26 or later, a C++20
+compiler, and a CUDA toolkit. The C++ and CUDA sources live in `manapy/c_api/src`.
+
+```bash
+python3 -m pip install nanobind
+cmake -S manapy/c_api -B build/compute -DMANAPY_BUILD_COMPUTE=ON
+cmake --build build/compute --parallel
+export PYTHONPATH="$PWD/build/compute${PYTHONPATH:+:$PYTHONPATH}"
+```
 
 ## High-level API
 

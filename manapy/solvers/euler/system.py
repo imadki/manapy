@@ -206,7 +206,7 @@ class EulerSolver:
     # ---- GPU (CUDA) backend: swap in the CUDA kernels for the euler3d benchmark
     # path (3D rusanov order-1 Neumann, constant gamma, non-viscous). Signatures
     # match the CPU kernels so the call sites in this class are unchanged.
-    if self.domain.backend.name == "gpu":
+    if self.domain.backend.is_gpu:
       if not (self.dim == 3 and scheme == "rusanov" and self.order == 1
               and self.bc == "Neumann" and not self.variable_gamma):
         raise NotImplementedError(

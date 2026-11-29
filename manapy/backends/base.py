@@ -40,8 +40,10 @@ def map_type(annotation, float_precision, int_precision):
 
 
 class Backend(ABC):
-  #: nom court du backend ("cpu", "gpu", ...)
+  #: Nom du backend ("numba", "numba-cuda", ...).
   name = "base"
+  is_gpu = False
+  uses_native_kernels = False
 
   def __init__(self, float_precision, int_precision, cache=True):
     self.float_precision = float_precision

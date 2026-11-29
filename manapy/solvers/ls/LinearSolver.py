@@ -80,7 +80,7 @@ class LinearSolver:
 
     # GPU backend: matrix/RHS/gradient assembly run on numba.cuda kernels
     # (cuda_ls_compute) instead of the numba CPU kernels (ls_compute). 2D only.
-    self._gpu = getattr(self.domain.backend, "name", "cpu") == "gpu"
+    self._gpu = self.domain.backend.is_gpu
     if self._gpu:
       from manapy.backends.gpu import GPUArray
       self._GPUArray = GPUArray
