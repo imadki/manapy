@@ -10,9 +10,8 @@ import numpy as np
 from manapy.domain import Domain
 import manapy.backends.types as types
 from manapy.boundary.Boundary import Boundary, update_slip_ghost
-from manapy.boundary.bc_compute import reflect_dirichlet, update_dirichlet_correction
+from manapy.boundary.bc_compute import reflect_dirichlet, transfer_wall_trace, update_dirichlet_correction
 from manapy.boundary.dirichlet import correction_samples
-from types import LambdaType
 from manapy.backends.types import FLOAT_TYPE
 
 """
@@ -200,21 +199,35 @@ class Variable:
     self._face_gradient = funcs['face_gradient']
     self._local_wall = self._halo_wall = None
     self._dirichlet_updates = []
-    if any(bc is not None and bc.BCtype == "dirichlet" for bc in self._BCs.values()):
+    patches = {side: bc for side, bc in self._BCs.items() if bc is not None and bc.BCtype == "dirichlet"}
+    self._exchange_walls = bool(patches) and domain.size > 1
+    if patches:
       if 'reflect_dirichlet' not in funcs:
         funcs.update(reflect_dirichlet=self.backend.make_gridstride_kernel(reflect_dirichlet, size_arg=3),
                      update_dirichlet_correction=self.backend.make_gridstride_kernel(update_dirichlet_correction, size_arg=3))
       self._reflect_dirichlet = funcs['reflect_dirichlet']
       self._update_dirichlet_correction = funcs['update_dirichlet_correction']
       ghost = domain.ghost
-      faces = ghost.faceid
-      self._local_wall = self._dirichlet_stencil(
-        faces, domain.faces.cellid[faces, 0], domain.faces.name[faces], ghost.info_flt,
-        domain.cells.center, self._nbfaces)
-      if len(ghost.ext_info_int):
-        self._halo_wall = self._dirichlet_stencil(
-          np.arange(len(ghost.ext_info_int)), ghost.ext_info_int[:, 0], ghost.ext_info_int[:, 1],
-          ghost.ext_info_flt, domain.halos.centvol, len(self.haloghost), halo=True)
+      tags = [bc.BCtypeindex for bc in patches.values()]
+      self._wall_rows = np.flatnonzero((ghost.info_int[:, 0] >= 0) & np.isin(ghost.info_int[:, 2], tags))
+      faces = ghost.faceid[self._wall_rows]
+      owners = domain.faces.cellid[faces, 0]
+      geometry = ghost.info_flt[self._wall_rows]
+      offsets = .5 * (domain.cells.center[owners, :3] + geometry[:, :3]) - geometry[:, 4:7]
+      self._local_wall = self._wall_buffers(faces, owners, self._nbfaces)
+      if len(faces):
+        self._build_wall_corrections(patches, faces, offsets)
+      if self._exchange_walls:
+        self._remote_wall_rows = np.flatnonzero(np.isin(ghost.ext_info_int[:, 1], tags))
+        self._halo_wall = self._wall_buffers(self._remote_wall_rows, ghost.ext_info_int[self._remote_wall_rows, 0],
+                                            len(self.haloghost))
+        if self.backend.is_gpu:
+          if 'transfer_wall_trace' not in funcs:
+            funcs['transfer_wall_trace'] = self.backend.make_gridstride_kernel(transfer_wall_trace, size_arg=2)
+          self._transfer_wall_trace = funcs['transfer_wall_trace']
+          self._send_trace = self.backend.empty(len(faces), types.np_float_type)
+          self._recv_trace = self.backend.empty(len(self._remote_wall_rows), types.np_float_type)
+        self._share_wall_corrections()
     self._cell_gradient = funcs['cell_gradient']
     # default 'barth' reuses the kernel already compiled above; any other limiter
     # is compiled lazily on first use (no extra compile cost for the default path).
@@ -227,36 +240,51 @@ class Variable:
     # Alloue dans la memoire du backend (device sous GPU, host sous CPU).
     self.__dict__[name] = self.backend.zeros(self._nbcells, FLOAT_TYPE)
 
-  def _dirichlet_stencil(self, ids, owners, tags, geometry, centers, size, halo=False):
-    """Keep the exact profile at the normal foot until its prescribed samples change."""
-    patches = {side: bc for side, bc in self._BCs.items() if bc is not None and bc.BCtype == "dirichlet"}
-    mask = np.isin(tags, [bc.BCtypeindex for bc in patches.values()])
-    if not np.any(mask):
-      return None
-    ids, owners, tags = ids[mask], owners[mask], tags[mask]
-    face = geometry[mask, 4:7]
-    offset = .5 * (centers[owners, :3] + geometry[mask, :3]) - face
-    exact = np.zeros(len(ids), dtype=types.np_float_type)
-    correction = self.backend.empty(len(ids), types.np_float_type)
-    shifted = np.any(offset != 0., axis=1)
+  def _wall_buffers(self, ids, owners, size):
+    if len(ids):
+      return (self.backend.empty(size, types.np_float_type), self.backend.asarray(ids, types.np_int_type),
+              self.backend.asarray(owners, types.np_int_type), self.backend.zeros(len(ids), types.np_float_type))
+
+  def _build_wall_corrections(self, patches, faces, offsets):
+    correction = self._local_wall[-1]
+    initial_correction = np.zeros(len(faces), dtype=types.np_float_type)
     for side, bc in patches.items():
-      rows = np.flatnonzero((tags == bc.BCtypeindex) & shifted)
-      if len(rows) == 0:
+      rows = np.flatnonzero((self.domain.faces.name[faces] == bc.BCtypeindex) & np.any(offsets != 0., axis=1))
+      if not len(rows):
         continue
-      value = self._values[side]
-      face_points = face[rows]
-      if callable(value):
-        exact[rows] = (self._sample_boundary(value, face_points + offset[rows])
-                       - self._sample_boundary(value, face_points))
-      anchors = ids[rows] + (self._nbfaces if halo else 0)
-      samples, weights, initial = correction_samples(self.domain, bc, anchors, face_points, offset[rows])
+      samples, weights, initial, exact = correction_samples(
+        self.domain, bc, faces[rows], offsets[rows], self._values[side], self._sample_boundary)
+      initial_correction[rows] = exact
       stencil = (self.backend.asarray(rows, types.np_int_type), self.backend.asarray(samples, types.np_int_type),
                  self.backend.asarray(weights, types.np_float_type), self.backend.asarray(initial, types.np_float_type),
-                 self.backend.asarray(exact[rows], types.np_float_type), correction)
+                 self.backend.asarray(exact, types.np_float_type), correction)
       self._dirichlet_updates.append((bc, stencil))
-    self.backend.copy(correction, exact)
-    return (self.backend.empty(size, types.np_float_type), self.backend.asarray(ids, types.np_int_type),
-            self.backend.asarray(owners, types.np_int_type), correction)
+    self.backend.copy(correction, initial_correction)
+
+  def _exchange_wall_values(self, values):
+    # The physical-face communicator takes rows in the owner's ghost table
+    # and returns rows in ext_info order. Empty ranks participate as well.
+    send = np.zeros(len(self.domain.ghost.faceid), dtype=types.np_float_type)
+    send[self._wall_rows] = values
+    return self.domain.phy_faces_comm.exchange(send)[self._remote_wall_rows]
+
+  def _share_wall_corrections(self):
+    values = self.backend.to_host(self._local_wall[-1]) if self._local_wall is not None else ()
+    received = self._exchange_wall_values(values)
+    if self._halo_wall is not None:
+      self.backend.copy(self._halo_wall[-1], received)
+
+  def _share_wall_traces(self):
+    if self.backend.is_gpu:
+      if self._local_wall is not None:
+        self._transfer_wall_trace(self._send_trace, self.ghost, self._local_wall[1], 1)
+      received = self._exchange_wall_values(self.backend.to_host(self._send_trace))
+      if self._halo_wall is not None:
+        self.backend.copy(self._recv_trace, received)
+        self._transfer_wall_trace(self._recv_trace, self.haloghost, self._halo_wall[1], 0)
+    else:
+      faces = self.domain.ghost.faceid[self._wall_rows]
+      self.haloghost[self._remote_wall_rows] = self._exchange_wall_values(self.ghost[faces])
 
   @staticmethod
   def _sample_boundary(value, points):
@@ -264,7 +292,7 @@ class Variable:
       samples = value(*points.T)
     except (TypeError, ValueError):
       samples = [value(*point) for point in points]
-    return np.asarray(samples, dtype=types.np_float_type)
+    return np.broadcast_to(np.asarray(samples, dtype=types.np_float_type), (len(points),))
 
   def _reconstruction_ghost(self, stencil, cell, trace):
     if stencil is None:
@@ -290,7 +318,7 @@ class Variable:
     vx = self._domain.nodes.vertex
     gfc = self._domain.ghost.ext_info_flt
 
-    if isinstance(value, LambdaType):
+    if callable(value):
       valueface[bcfaces] = self._sample_boundary(value, fc[bcfaces, :3])
       valuenode[bcnodes] = self._sample_boundary(value, vx[bcnodes, :3])
       if len(ghost_ids):
@@ -627,8 +655,13 @@ class Variable:
                          self._domain.ghost.ext_info_int, self._domain.ghost.ext_info_flt,
                          BC.BCtypeindex, self._domain.halonodes, halo_constant)
 
+    if self._exchange_walls:
+      # Owners also supply the remote trace when only BCvalueface was updated.
+      self._share_wall_traces()
     for bc, stencil in self._dirichlet_updates:
-      self._update_dirichlet_correction(bc.BCvalueface, bc.BCvaluehalo, bc.BCvaluenode, *stencil)
+      self._update_dirichlet_correction(bc.BCvalueface, self.haloghost, bc.BCvaluenode, *stencil)
+    if self._exchange_walls:
+      self._share_wall_corrections()
 
     # Coupled slip walls: apply the reflection on the whole velocity group that
     # auto-registered on the domain (in creation order u, v[, w]).

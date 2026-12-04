@@ -45,23 +45,44 @@ def update_dirichlet_correction(start: 'int', stride: 'int', faces: 'float[:]', 
                                 weights: 'float[:,:]', initial: 'float[:,:]', exact: 'float[:]',
                                 correction: 'float[:]'):
   for j in range(start, len(rows), stride):
-    unchanged = True
-    anchor = 0.
-    change = 0.
-    for k in range(samples.shape[1]):
+    anchor = faces[samples[j, 0]] - initial[j, 0]
+    trace = faces[samples[j, 0]]
+    flat_faces = flat_nodes = True
+    initial_varies = False
+    face_change = 0.
+    node_change = 0.
+    nodes_updated = False
+    for k in range(1, samples.shape[1]):
       i = samples[j, k]
+      weight = weights[j, k - 1]
       if i < len(faces):
         value = faces[i]
       elif i < len(faces) + len(halos):
         value = halos[i - len(faces)]
       else:
         value = nodes[i - len(faces) - len(halos)]
-      unchanged = unchanged and value == initial[j, k]
-      if k == 0:
-        anchor = value
-      else:
-        change += weights[j, k - 1] * (value - anchor)
-    correction[rows[j]] = exact[j] if unchanged else change
+        delta = value - initial[j, k]
+        flat_nodes = flat_nodes and value == trace
+        initial_varies = initial_varies or initial[j, k] != initial[j, 0]
+        nodes_updated = nodes_updated or delta != 0.
+        node_change += weight * (delta - anchor)
+        continue
+      flat_faces = flat_faces and value == trace
+      initial_varies = initial_varies or initial[j, k] != initial[j, 0]
+      face_change += weight * (value - initial[j, k] - anchor)
+    if initial_varies and flat_faces and (flat_nodes or not nodes_updated):
+      correction[rows[j]] = 0.
+    else:
+      correction[rows[j]] = exact[j] + face_change + (node_change if nodes_updated else 0.)
+
+
+def transfer_wall_trace(start: 'int', stride: 'int', compact: 'float[:]', field: 'float[:]',
+                        indices: 'int[:]', gather: 'int'):
+  for j in range(start, len(indices), stride):
+    if gather:
+      compact[j] = field[indices[j]]
+    else:
+      field[indices[j]] = compact[j]
 
 
 def ghost_value_neumann(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'float[:]',

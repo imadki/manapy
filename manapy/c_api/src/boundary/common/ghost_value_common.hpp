@@ -21,24 +21,33 @@ struct DirichletSamples {
   ArrayView<real_t, 1> correction;
 
   MANAPY_COMPUTE_HOST_DEVICE void update(index_t j) const {
-    bool unchanged = true;
-    real_t anchor = 0, change = 0;
-    for (index_t k = 0; k < samples.size(1); ++k) {
+    const real_t trace = faces(samples(j, 0));
+    const real_t anchor = trace - initial(j, 0);
+    bool flat_faces = true, flat_nodes = true, initial_varies = false;
+    real_t face_change = 0, node_change = 0;
+    bool nodes_updated = false;
+    for (index_t k = 1; k < samples.size(1); ++k) {
       const auto i = samples(j, k);
+      const auto weight = weights(j, k - 1);
+      initial_varies = initial_varies || initial(j, k) != initial(j, 0);
       real_t value;
-      if (i < faces.size(0))
+      if (i < faces.size(0)) {
         value = faces(i);
-      else if (i < faces.size(0) + halos.size(0))
+      } else if (i < faces.size(0) + halos.size(0)) {
         value = halos(i - faces.size(0));
-      else
+      } else {
         value = nodes(i - faces.size(0) - halos.size(0));
-      unchanged = unchanged && value == initial(j, k);
-      if (k == 0)
-        anchor = value;
-      else
-        change += weights(j, k - 1) * (value - anchor);
+        const real_t delta = value - initial(j, k);
+        flat_nodes = flat_nodes && value == trace;
+        nodes_updated = nodes_updated || delta != 0;
+        node_change += weight * (delta - anchor);
+        continue;
+      }
+      flat_faces = flat_faces && value == trace;
+      face_change += weight * (value - initial(j, k) - anchor);
     }
-    correction(rows(j)) = unchanged ? exact(j) : change;
+    correction(rows(j)) = initial_varies && flat_faces && (flat_nodes || !nodes_updated)
+        ? 0 : exact(j) + face_change + (nodes_updated ? node_change : 0);
   }
 };
 

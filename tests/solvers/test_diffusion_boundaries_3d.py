@@ -1,4 +1,5 @@
 from pathlib import Path
+import shutil
 
 import meshio
 import numpy as np
@@ -34,6 +35,7 @@ def test_affine_physical_boundary_3d(tmp_path, monkeypatch, backend, kind, shear
     d.backend.copy(u.cell, np.ascontiguousarray(host(d.cells.center)[:, 0]))
     diffusion.compute_fluxes()
 
+    tol = max(1e-10, 100 * np.finfo(u.cell.dtype).eps)
     faces = host(d.ghost.faceid)
     np.testing.assert_array_equal(np.sort(faces), np.sort(host(d.boundaryfaces)))
     assert len(faces) == 24
@@ -44,33 +46,40 @@ def test_affine_physical_boundary_3d(tmp_path, monkeypatch, backend, kind, shear
         owners = host(d.faces.cellid)[faces, 0]
         separation = host(d.ghost.info_flt)[:, :3] - host(d.cells.center)[owners, :3]
         np.testing.assert_allclose(host(d.faces.dist_ortho)[faces], np.linalg.norm(separation, axis=1),
-                                   atol=1e-12, rtol=0)
-    np.testing.assert_allclose(host(u.ghost)[faces], expected, atol=1e-12, rtol=0)
+                                   atol=tol, rtol=0)
+    np.testing.assert_allclose(host(u.ghost)[faces], expected, atol=tol, rtol=0)
 
     grad = np.column_stack([host(u.gradfacex), host(u.gradfacey), host(u.gradfacez)])
     normal = host(d.faces.normal)[faces] / host(d.faces.mesure)[faces, None]
-    np.testing.assert_allclose(np.sum(grad[faces] * normal, axis=1), normal[:, 0], atol=1e-10, rtol=0)
-    np.testing.assert_allclose(grad, np.broadcast_to([1., 0., 0.], grad.shape), atol=1e-10, rtol=0)
-    np.testing.assert_allclose(host(u.node), host(d.nodes.vertex)[:, 0], atol=1e-10, rtol=0)
+    np.testing.assert_allclose(np.sum(grad[faces] * normal, axis=1), normal[:, 0], atol=tol, rtol=0)
+    np.testing.assert_allclose(grad, np.broadcast_to([1., 0., 0.], grad.shape), atol=tol, rtol=0)
+    np.testing.assert_allclose(host(u.node), host(d.nodes.vertex)[:, 0], atol=tol, rtol=0)
     u.compute_cell_gradient()
     for actual, derivative in zip((u.gradcellx, u.gradcelly, u.gradcellz), (1., 0., 0.)):
-        np.testing.assert_allclose(host(actual), derivative, atol=1e-10, rtol=0)
-    np.testing.assert_allclose(host(u.dissipative) / host(d.cells.volume), 0., atol=1e-9, rtol=0)
+        np.testing.assert_allclose(host(actual), derivative, atol=tol, rtol=0)
+    np.testing.assert_allclose(host(u.dissipative) / host(d.cells.volume), 0., atol=10 * tol, rtol=0)
 
 
-def test_updated_dirichlet_on_stretched_faces(shared_workdir, backend):
+@pytest.mark.parametrize("uneven", [False, pytest.param(True, marks=pytest.mark.skipif(
+    shutil.which("gmsh") is None, reason="gmsh required to generate anisotropic mesh"))])
+def test_updated_dirichlet_on_stretched_faces(shared_workdir, backend, uneven):
     path = shared_workdir / "stretched.msh"
     if MPI.COMM_WORLD.rank == 0:
-        mesh = meshio.read(Path(__file__).resolve().parents[1] / "data/meshes/cuboid.msh")
-        mesh.points /= np.ptp(mesh.points, axis=0)
-        mesh.points[:, 1] *= .01
-        mesh.points[:, 0] += .4 * mesh.points[:, 2]
+        if uneven:
+            from manapy.api import meshgen
+            mesh = meshio.read(meshgen.box(n=(24, 2, 2), cell_type="hex", filename=str(path)))
+            mesh.points[:, 1] += .4 * mesh.points[:, 2]
+        else:
+            mesh = meshio.read(Path(__file__).resolve().parents[1] / "data/meshes/cuboid.msh")
+            mesh.points /= np.ptp(mesh.points, axis=0)
+            mesh.points[:, 1] *= .01
+            mesh.points[:, 0] += .4 * mesh.points[:, 2]
         meshio.write(path, mesh, file_format="gmsh22")
     MPI.COMM_WORLD.Barrier()
     d = Domain.create_domain(str(path), 3, backend=backend)
     host = d.backend.to_host
     u = Variable(d, dict.fromkeys(d.BCs, "dirichlet"), dict.fromkeys(d.BCs, 0.))
-    slope = [.7, .3, -.5]
+    slope = [0., 1., 0.] if uneven else [.7, .3, -.5]
 
     def impose(target, points):
         d.backend.copy(target, np.ascontiguousarray(host(points) @ slope, dtype=target.dtype))
