@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import math
 import numpy as np
 
 
@@ -85,8 +86,15 @@ def haloghost_value_neumannNH(start: 'int', stride: 'int', w_halo: 'float[:]', w
     for j in range(node_haloghostid[i, -1]):
       ghost_id = node_haloghostid[i, j]
       if ghost_ext_info_int[ghost_id, 1] == BCindex:
-        dist = 2.0 * abs(ghost_ext_info_flt[ghost_id, 0])
-        w_haloghost[ghost_id] = w_halo[ghost_ext_info_int[ghost_id, 0]] + cst[i] * dist
+        # Columns 0:3, 4:7 and 7:10 store mirror, face centre and area normal.
+        dot = 0.
+        norm_sq = 0.
+        for axis in range(3):
+          normal = ghost_ext_info_flt[ghost_id, 7 + axis]
+          dot += (ghost_ext_info_flt[ghost_id, axis] - ghost_ext_info_flt[ghost_id, 4 + axis]) * normal
+          norm_sq += normal * normal
+        dist = 2. * abs(dot) / math.sqrt(norm_sq)
+        w_haloghost[ghost_id] = w_halo[ghost_ext_info_int[ghost_id, 0]] + cst[ghost_id] * dist
 
 
 def haloghost_value_nonslip(start: 'int', stride: 'int', w_halo: 'float[:]', w_haloghost: 'float[:]',

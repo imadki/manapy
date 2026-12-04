@@ -134,8 +134,8 @@ class AdvectionDiffusionSolver:
                                     self.domain.innerfaces, self.domain.halofaces, self.domain.boundaryfaces,
                                     self.domain.periodicboundaryfaces, self.domain.cells.shift, self.order)
 
-  def explicit_dissipative(self):
-    self.var.compute_face_gradient()
+  def explicit_dissipative(self, *, interpolate=False):
+    self.var.compute_face_gradient(interpolate=interpolate)
     self._explicitscheme_dissipative(self.var.gradfacex, self.var.gradfacey, self.var.gradfacez,
                                      self.domain.faces.cellid,
                                      self.domain.faces.normal, self.domain.faces.name, self.var.dissipative, self.Dxx,
@@ -158,8 +158,7 @@ class AdvectionDiffusionSolver:
 
     # dissipative flux
     if self.diffusion:
-      self.var.interpolate_celltonode()
-      self.explicit_dissipative()
+      self.explicit_dissipative(interpolate=True)
 
   def compute_new_val(self):
     self._update_new_value(self.var.cell, self.var.convective, self.var.dissipative, self.var.source, self.dt,

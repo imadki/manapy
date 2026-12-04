@@ -59,6 +59,11 @@ void launch_center_to_vertex_2d(
     ArrayView<const index_t, 1> ghost_faceid, cudaStream_t stream);
 
 
+void launch_reflect_dirichlet_2d(
+    ArrayView<const real_t, 1> cell, ArrayView<const real_t, 1> trace,
+    ArrayView<real_t, 1> ghost, ArrayView<const index_t, 1> ids,
+    ArrayView<const index_t, 1> owners, ArrayView<const real_t, 1> correction, cudaStream_t stream);
+
 // GPU entry point for the 2D face gradient. Mirrors face_gradient_2d
 // (variable_compute.hpp) but every ArrayView points at device (CuPy)
 // memory. Launches one thread per entry in each of the five face-index lists

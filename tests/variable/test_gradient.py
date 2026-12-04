@@ -4,13 +4,6 @@ from manapy.helpers import get_test_mesh, get_mesh
 import numpy as np
 import pytest
 
-# jax is only needed here to build autodiff reference gradients. It is installed
-# best-effort in the CI image; if its wheel is unavailable (e.g. very recent
-# Python), skip this module cleanly rather than fail collection.
-pytest.importorskip("jax")
-import jax.numpy as jnp
-from jax import grad, vmap
-
 # Absolute tolerance for "exact" gradient reconstruction on linear functions
 ATOL_LINEAR = 1e-6
 
@@ -18,6 +11,10 @@ ATOL_LINEAR = 1e-6
 RTOL_SMOOTH = 0.05
 
 def _reference(values, fun):
+  # Autodiff is used only by the standalone diagnostic below.
+  import jax.numpy as jnp
+  from jax import grad, vmap
+
   grad_x = grad(fun, argnums=0)
   grad_y = grad(fun, argnums=1)
 
@@ -87,22 +84,12 @@ def _set_sinusoidal(domain, kx, ky):
 def _l2_relative_error(computed, exact):
   return np.linalg.norm(computed - exact) / (np.linalg.norm(exact) + 1e-12)
 
-def _check_cell_gradient(domain, fun, atol=ATOL_LINEAR):
-  var = _get_var(domain, fun)
+def _check_cell_gradient(domain, a, b, p, atol=ATOL_LINEAR):
+  var = _get_var(domain, lambda x, y: a * x + b * y + p)
   var.compute_cell_gradient()
+  np.testing.assert_allclose(var.gradcellx, a, rtol=0, atol=atol)
+  np.testing.assert_allclose(var.gradcelly, b, rtol=0, atol=atol)
 
-  grad_cell_x = var.gradcellx
-  grad_cell_y = var.gradcelly
-  # Analytic gradient (via jax autodiff) evaluated at the cell centres, not at
-  # the field values: _reference expects (x, y) coordinates.
-  x, y = _reference(domain.cells.center, fun)
-
-  np.testing.assert_almost_equal(grad_cell_x, x, decimal=4)
-  np.testing.assert_almost_equal(grad_cell_y, y, decimal=4)
-  # assert np.allclose(var.gradcellx, a, atol=atol), \
-  #   f"gradcellx expected {a}, got max deviation {np.max(np.abs(var.gradcellx - a)):.2e}"
-  # assert np.allclose(var.gradcelly, b, atol=atol), \
-  #   f"gradcelly expected {b}, got max deviation {np.max(np.abs(var.gradcelly - b)):.2e}"
 
 def _check_sinusoidal_gradient(domain, kx, ky, rtol=RTOL_SMOOTH):
   """
@@ -162,9 +149,8 @@ class TestGradient:
     """
     grad(a*x + b*y + p) = (a, b)
     """
-    # _check_cell_gradient takes the field function fun(x, y), not (a, b, p).
     for a, b, p in [(0, 1, 0), (1, 0, 0), (0, 0, 0), (0, 0, 6), (3, -1, 0), (7, -10, 0)]:
-      _check_cell_gradient(domain, lambda x, y, a=a, b=b, p=p: a * x + b * y + p)
+      _check_cell_gradient(domain, a, b, p)
 
   # Only work with carre.msh, does not work with kx=2*np.pi
   def test_sinusoidal(self, domain):

@@ -1,6 +1,6 @@
 #include "domain_compute.hpp"
 
-#include "common/domain_helpers.hpp"
+#include <cmath>
 
 void compute_face_info_3d(ArrayView<const index_t, 2> faces,
                            ArrayView<const real_t, 2> nodes,
@@ -21,30 +21,18 @@ void compute_face_info_3d(ArrayView<const index_t, 2> faces,
     const index_t i1 = faces(i, 1);
     const index_t i2 = faces(i, 2);
 
-    const auto p0 = nodes.row(i0);
-    const auto p1 = nodes.row(i1);
-    const auto p2 = nodes.row(i2);
-
-    real_t measure = real_t(0);
-    real_t normal_storage[3] = {real_t(0), real_t(0), real_t(0)};
-    ArrayView<real_t, 1> normal;
-    normal.data = normal_storage;
-    normal.shape[0] = 3;
-    normal.stride[0] = 1;
-
-    if (nb_vertex == 3) { // Triangle
-      measure = triangle_area_3d(p0, p1, p2);
-      triangle_normal_3d(p0, p1, p2, normal);
-    } else if (nb_vertex == 4) { // Rectangle
-      const auto p3 = nodes.row(faces(i, 3));
-      measure = triangle_area_3d(p0, p1, p2) + triangle_area_3d(p0, p3, p2);
-      triangle_normal_3d(p0, p1, p2, normal);
-      normal(0) *= real_t(2);
-      normal(1) *= real_t(2);
-      normal(2) *= real_t(2);
-    }
-
-    face_measure(i) = measure;
+    // Half the cross product of the two diagonals. For a triangle D = C.
+    const index_t i3 = faces(i, nb_vertex - 1);
+    const real_t acx = nodes(i2, 0) - nodes(i0, 0);
+    const real_t acy = nodes(i2, 1) - nodes(i0, 1);
+    const real_t acz = nodes(i2, 2) - nodes(i0, 2);
+    const real_t bdx = nodes(i3, 0) - nodes(i1, 0);
+    const real_t bdy = nodes(i3, 1) - nodes(i1, 1);
+    const real_t bdz = nodes(i3, 2) - nodes(i1, 2);
+    real_t nx = real_t(0.5) * (acy * bdz - acz * bdy);
+    real_t ny = real_t(0.5) * (acz * bdx - acx * bdz);
+    real_t nz = real_t(0.5) * (acx * bdy - acy * bdx);
+    face_measure(i) = std::sqrt(nx * nx + ny * ny + nz * nz);
 
     // Center: average of the nb_vertex points
     real_t center0 = real_t(0), center1 = real_t(0), center2 = real_t(0);
@@ -67,21 +55,17 @@ void compute_face_info_3d(ArrayView<const index_t, 2> faces,
     const real_t snorm0 = cell_center(cell, 0) - center0;
     const real_t snorm1 = cell_center(cell, 1) - center1;
     const real_t snorm2 = cell_center(cell, 2) - center2;
-    const real_t dot =
-        normal(0) * snorm0 + normal(1) * snorm1 + normal(2) * snorm2;
+    const real_t dot = nx * snorm0 + ny * snorm1 + nz * snorm2;
     if (dot > real_t(0)) {
-      normal(0) = -normal(0);
-      normal(1) = -normal(1);
-      normal(2) = -normal(2);
+      nx = -nx;
+      ny = -ny;
+      nz = -nz;
     }
 
-    // 0.5 factor applies to both tetra and hexa (shared-triangle
-    // decomposition above already doubled the quad's normal/area).
-    face_normal(i, 0) = normal(0) * real_t(0.5);
-    face_normal(i, 1) = normal(1) * real_t(0.5);
-    face_normal(i, 2) = normal(2) * real_t(0.5);
+    face_normal(i, 0) = nx;
+    face_normal(i, 1) = ny;
+    face_normal(i, 2) = nz;
 
-    // Tangent/binormal, using the same (oriented, unscaled) normal.
     const real_t ux = nodes(i1, 0) - nodes(i0, 0);
     const real_t uy = nodes(i1, 1) - nodes(i0, 1);
     const real_t uz = nodes(i1, 2) - nodes(i0, 2);
@@ -89,8 +73,8 @@ void compute_face_info_3d(ArrayView<const index_t, 2> faces,
     face_tangent(i, 1) = uy;
     face_tangent(i, 2) = uz;
 
-    face_binormal(i, 0) = real_t(0.5) * (uy * normal(2) - uz * normal(1));
-    face_binormal(i, 1) = real_t(0.5) * (uz * normal(0) - ux * normal(2));
-    face_binormal(i, 2) = real_t(0.5) * (ux * normal(1) - uy * normal(0));
+    face_binormal(i, 0) = uy * nz - uz * ny;
+    face_binormal(i, 1) = uz * nx - ux * nz;
+    face_binormal(i, 2) = ux * ny - uy * nx;
   }
 }

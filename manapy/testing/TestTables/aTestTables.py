@@ -2,7 +2,9 @@ from dataclasses import dataclass
 import numpy as np
 import numpy.typing as npt
 
-@dataclass(slots=True, init=False)
+# Distinct reference fixtures must compare by identity. They contain arrays and
+# fields (such as DEPTH) that only exist on 3D meshes.
+@dataclass(slots=True, init=False, eq=False, repr=False)
 class ATestTables:
     width: int
     WIDTH: float

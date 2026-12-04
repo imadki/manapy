@@ -22,7 +22,7 @@ class NeighborCommunication:
       self.send_counts = np.zeros(1, dtype=np.uint32)
       self.send_indices = np.zeros(1, dtype=np.uint32)
       self.recv_counts = np.zeros(1, dtype=np.uint32)
-      self.recv_total = 1
+      self.recv_total = 0
       self.graph_comm = MPI.COMM_WORLD.Create_dist_graph_adjacent(
         sources=self.neighbors,
         destinations=self.neighbors,
@@ -44,118 +44,40 @@ class NeighborCommunication:
         sourceweights=None, destweights=None
       )
 
-      # Creat recv_counts
+      # Each neighbour sends one row count, including zero.
       rcount = np.zeros(len(neighbors), dtype=np.uint32)
-      self.graph_comm.Neighbor_alltoallv(self.send_counts, rcount)
+      self.graph_comm.Neighbor_alltoall([self.send_counts, 1, MPI.UINT32_T], [rcount, 1, MPI.UINT32_T])
       self.recv_counts = rcount
-      self.recv_total = np.sum(rcount)
+      self.recv_total = int(rcount.sum())
+
+  def _counts_and_offsets(self, width):
+    if width not in self.cache:
+      send = self.send_counts.astype(np.intp) * width
+      recv = self.recv_counts.astype(np.intp) * width
+      self.cache[width] = ((send, np.cumsum(send) - send),
+                           (recv, np.cumsum(recv) - recv))
+    return self.cache[width]
+
+  def _buffers(self, data, recv):
+    if data.ndim not in (1, 2):
+      raise ValueError("Only 1D or 2D arrays are supported")
+    mpi_type = MPI._typedict.get(data.dtype.char)
+    if mpi_type is None:
+      raise TypeError(f"Unsupported dtype {data.dtype}")
+    width = 1 if data.ndim == 1 else data.shape[1]
+    send_layout, recv_layout = self._counts_and_offsets(width)
+    return ((np.ascontiguousarray(data[self.send_indices]), send_layout, mpi_type),
+            (recv, recv_layout, mpi_type))
 
   def exchange(self, data, recv_buffer=None):
-    if self.size == 1 or self.neighbors.shape[0] == 0:
-      # No neighbors: nothing is received. Honor the caller's buffer (left
-      # unchanged) and never return a copy of the local data, which would be
-      # mistaken for data received from neighbors.
-      if recv_buffer is not None:
-        return recv_buffer
-      if data.ndim == 2:
-        return np.empty((0, data.shape[1]), dtype=data.dtype)
-      return np.empty(0, dtype=data.dtype)
-    # --- MPI datatype ---
-    mpi_type = MPI._typedict.get(data.dtype.char)
-    if mpi_type is None:
-        raise TypeError(f"Unsupported dtype {data.dtype}")
-
-    # --- Ensure contiguous ---
-    data = np.ascontiguousarray(data)
-
-    # --- Detect dimensionality ---
-    if data.ndim == 1:
-        block_size = 1
-    elif data.ndim == 2:
-        block_size = data.shape[1]
-    else:
-        raise ValueError("Only 1D or 2D arrays are supported")
-
-    # --- Build send buffer ---
-    send_data = data[self.send_indices]
-
-    if (data.ndim, block_size) not in self.cache:
-      # --- Convert counts: rows → scalar elements ---
-      send_counts = np.array(self.send_counts) * block_size
-      recv_counts = np.array(self.recv_counts) * block_size
-
-      # --- Compute displacements ---
-      send_displs = np.insert(np.cumsum(send_counts[:-1]), 0, 0)
-      recv_displs = np.insert(np.cumsum(recv_counts[:-1]), 0, 0)
-
-      self.cache[(data.ndim, block_size)] = (
-        send_counts, send_displs,
-        recv_counts, recv_displs
-      )
-
-    (send_counts, send_displs, recv_counts, recv_displs) = self.cache[(data.ndim, block_size)]
-
-    if recv_buffer is not None:
-      # If you already have a receive buffer
-      recv_data = recv_buffer
-    else:
-      # --- Allocate receive buffer ---
-      if block_size == 1:
-          recv_data = np.empty(self.recv_total, dtype=data.dtype)
-      else:
-          recv_data = np.empty((self.recv_total, block_size), dtype=data.dtype)
-
-    # --- Communication ---
-    self.graph_comm.Neighbor_alltoallv(
-      (send_data, (send_counts, send_displs), mpi_type),
-      (recv_data, (recv_counts, recv_displs), mpi_type)
-    )
-
-    return recv_data
+    if recv_buffer is None:
+      recv_buffer = np.empty((self.recv_total, *data.shape[1:]), dtype=data.dtype)
+    if self.size > 1:
+      # Also collective on ranks with zero neighbours in the physical-face graph.
+      self.graph_comm.Neighbor_alltoallv(*self._buffers(data, recv_buffer))
+    return recv_buffer
 
   def immediate_exchange(self, data, recv_buffer):
-    if self.size == 1 or self.neighbors.shape[0] == 0:
-      # No neighbors: nothing to exchange. Return a null request so callers can
-      # still call .Wait()/Waitall() uniformly (recv_buffer is left unchanged).
+    if self.size == 1:
       return MPI.REQUEST_NULL
-    # --- MPI datatype ---
-    mpi_type = MPI._typedict.get(data.dtype.char)
-    if mpi_type is None:
-        raise TypeError(f"Unsupported dtype {data.dtype}")
-
-    # --- Ensure contiguous ---
-    data = np.ascontiguousarray(data)
-
-    # --- Detect dimensionality ---
-    if data.ndim == 1:
-        block_size = 1
-    elif data.ndim == 2:
-        block_size = data.shape[1]
-    else:
-        raise ValueError("Only 1D or 2D arrays are supported")
-
-    # --- Build send buffer ---
-    send_data = data[self.send_indices]
-
-    if (data.ndim, block_size) not in self.cache:
-      # --- Convert counts: rows → scalar elements ---
-      send_counts = np.array(self.send_counts) * block_size
-      recv_counts = np.array(self.recv_counts) * block_size
-
-      # --- Compute displacements ---
-      send_displs = np.insert(np.cumsum(send_counts[:-1]), 0, 0)
-      recv_displs = np.insert(np.cumsum(recv_counts[:-1]), 0, 0)
-
-      self.cache[(data.ndim, block_size)] = (
-        send_counts, send_displs,
-        recv_counts, recv_displs
-      )
-
-    (send_counts, send_displs, recv_counts, recv_displs) = self.cache[(data.ndim, block_size)]
-
-    # --- Communication ---
-    return self.graph_comm.Ineighbor_alltoallv(
-      (send_data, (send_counts, send_displs), mpi_type),
-      (recv_buffer, (recv_counts, recv_displs), mpi_type)
-    )
-
+    return self.graph_comm.Ineighbor_alltoallv(*self._buffers(data, recv_buffer))

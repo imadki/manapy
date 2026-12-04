@@ -97,7 +97,7 @@ inline void intersect_face_nodes(ArrayView<const index_t, 1> face_nodes,
 //   triangle : lines  [0,1] [1,2] [2,0]
 //   rectangle: lines  [0,1] [1,2] [2,3] [3,0]
 //   tet      : tris   [0,1,2] [0,1,3] [0,2,3] [1,2,3]
-//   hex      : quads  [0,1,2,3] [0,1,4,5] [1,2,5,6] [2,3,6,7] [0,3,4,7] [4,5,6,7]
+//   hex      : quads  [0,1,2,3] [0,1,5,4] [1,2,6,5] [2,3,7,6] [0,3,7,4] [4,5,6,7]
 //   pyramid  : quad   [0,1,2,3]; tris [0,1,4] [1,2,4] [2,3,4] [0,3,4]
 inline void create_cell_faces(ArrayView<const index_t, 1> nodes,
                                ArrayView<index_t, 2> out_faces,
@@ -174,26 +174,26 @@ inline void create_cell_faces(ArrayView<const index_t, 1> nodes,
 
     out_faces(1, 0) = nodes(0);
     out_faces(1, 1) = nodes(1);
-    out_faces(1, 2) = nodes(4);
-    out_faces(1, 3) = nodes(5);
+    out_faces(1, 2) = nodes(5);
+    out_faces(1, 3) = nodes(4);
     size_info(1) = 4;
 
     out_faces(2, 0) = nodes(1);
     out_faces(2, 1) = nodes(2);
-    out_faces(2, 2) = nodes(5);
-    out_faces(2, 3) = nodes(6);
+    out_faces(2, 2) = nodes(6);
+    out_faces(2, 3) = nodes(5);
     size_info(2) = 4;
 
     out_faces(3, 0) = nodes(2);
     out_faces(3, 1) = nodes(3);
-    out_faces(3, 2) = nodes(6);
-    out_faces(3, 3) = nodes(7);
+    out_faces(3, 2) = nodes(7);
+    out_faces(3, 3) = nodes(6);
     size_info(3) = 4;
 
     out_faces(4, 0) = nodes(0);
     out_faces(4, 1) = nodes(3);
-    out_faces(4, 2) = nodes(4);
-    out_faces(4, 3) = nodes(7);
+    out_faces(4, 2) = nodes(7);
+    out_faces(4, 3) = nodes(4);
     size_info(4) = 4;
 
     out_faces(5, 0) = nodes(4);
@@ -232,38 +232,6 @@ inline void create_cell_faces(ArrayView<const index_t, 1> nodes,
 
     size_info(last) = 5;
   }
-}
-
-// _triangle_area_3d
-inline real_t triangle_area_3d(ArrayView<const real_t, 1> a,
-                                ArrayView<const real_t, 1> b,
-                                ArrayView<const real_t, 1> c) {
-  const real_t ux = b(0) - a(0), uy = b(1) - a(1), uz = b(2) - a(2);
-  const real_t vx = c(0) - a(0), vy = c(1) - a(1), vz = c(2) - a(2);
-
-  const real_t cross_x = uy * vz - uz * vy;
-  const real_t cross_y = uz * vx - ux * vz;
-  const real_t cross_z = ux * vy - uy * vx;
-
-  return std::sqrt(cross_x * cross_x + cross_y * cross_y +
-                    cross_z * cross_z) *
-         real_t(0.5);
-}
-
-// _triangle_normal_3d. The Python original allocates and returns a new
-// np.zeros(3) array; every helper here instead writes into a caller-owned
-// ArrayView out-param (`normal`), matching the no-heap-allocation style the
-// rest of the codebase uses at this layer.
-inline void triangle_normal_3d(ArrayView<const real_t, 1> a,
-                                ArrayView<const real_t, 1> b,
-                                ArrayView<const real_t, 1> c,
-                                ArrayView<real_t, 1> normal) {
-  const real_t ux = b(0) - a(0), uy = b(1) - a(1), uz = b(2) - a(2);
-  const real_t vx = c(0) - a(0), vy = c(1) - a(1), vz = c(2) - a(2);
-
-  normal(0) = uy * vz - uz * vy;
-  normal(1) = uz * vx - ux * vz;
-  normal(2) = ux * vy - uy * vx;
 }
 
 // _get_phyid: physical-face id whose node set equals face_nodes, or -1.

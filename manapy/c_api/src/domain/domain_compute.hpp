@@ -102,10 +102,9 @@ void compute_face_info_2d(ArrayView<const index_t, 2> faces,
 
 // _compute_face_info_3d: measure (area), center, outward normal, tangent
 // and binormal of every 3D face (a triangle or quad, faces(i, -1) vertices).
-// A quad is treated as two triangles sharing the diagonal (p0,p1,p2) and
-// (p0,p3,p2). Like compute_face_info_2d, the normal is oriented away from
-// face_cellid(i, 0); face_normal and face_binormal both carry the 0.5
-// factor from the shared-triangle decomposition (see to_convert.py).
+// Vertices follow the perimeter. The area vector points away from
+// face_cellid(i, 0). Its norm is the face measure (projected area for a
+// warped quad). The binormal is the cross product of tangent and area vector.
 void compute_face_info_3d(ArrayView<const index_t, 2> faces,
                            ArrayView<const real_t, 2> nodes,
                            ArrayView<const index_t, 2> face_cellid,

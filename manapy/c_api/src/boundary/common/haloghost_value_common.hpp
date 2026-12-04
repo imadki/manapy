@@ -28,8 +28,8 @@ enum class HaloGhostValueKind { Dirichlet, Neumann, NeumannNH, NonSlip };
 //
 // The last column of node_haloghostid holds the number of valid entries in that
 // row. ghost_ext_info_int(ghost_id, 0) is the halo cell behind the ghost and
-// column 1 its boundary tag; ghost_ext_info_flt(ghost_id, 0) is the signed
-// distance whose doubled magnitude NeumannNH uses as the wall distance. cst is
+// column 1 its boundary tag. The mirror centre, face centre and area normal
+// determine the orthogonal distance for the Neumann derivative. cst is
 // indexed per ghost, not per node: a ghost is reachable from every node of its
 // face, so a per-node constant would make the result depend on which node
 // visited it last.
@@ -55,8 +55,13 @@ MANAPY_COMPUTE_HOST_DEVICE void haloghost_value_node(
       } else if constexpr (Kind == HaloGhostValueKind::NonSlip) {
         w_haloghost(ghost_id) = -w_cell;
       } else {
-        const real_t dist =
-            real_t(2) * boundary_abs(ghost_ext_info_flt(ghost_id, 0));
+        real_t dot = 0, norm_sq = 0;
+        for (int axis = 0; axis < 3; ++axis) {
+          const real_t normal = ghost_ext_info_flt(ghost_id, 7 + axis);
+          dot += (ghost_ext_info_flt(ghost_id, axis) - ghost_ext_info_flt(ghost_id, 4 + axis)) * normal;
+          norm_sq += normal * normal;
+        }
+        const real_t dist = real_t(2) * boundary_abs(dot) / boundary_sqrt(norm_sq);
         w_haloghost(ghost_id) = w_cell + cst(ghost_id) * dist;
       }
     }
