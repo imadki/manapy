@@ -1,11 +1,8 @@
-from importlib.util import find_spec
 from pathlib import Path
 
-import meshio
 import numpy as np
 import pytest
 
-from manapy.backends import types
 from manapy.core import Variable
 from manapy.domain import Domain
 from manapy.solvers.diffusion.system import DiffusionSolver
@@ -13,20 +10,6 @@ from manapy.solvers.diffusion.system import DiffusionSolver
 
 SIDES = ("in", "out", "bottom", "upper")
 RECTANGLES = Path(__file__).resolve().parents[1] / "data/meshes/rectangles.msh"
-
-
-@pytest.fixture(params=["python", "numba", "cpp", "numba-cuda", "cpp-cuda"])
-def backend(request):
-    name = request.param
-    if name.endswith("cuda"):
-        from numba import cuda
-        if not cuda.is_available():
-            pytest.skip("CUDA device unavailable")
-    if name.startswith("cpp"):
-        module = f"manapy_compute_{types.FLOAT_TYPE[5:]}_{types.INT_TYPE[3:]}"
-        if find_spec(module) is None:
-            pytest.skip(f"{module} unavailable")
-    return name
 
 
 def fluxes(domain, kind, data, initial):
@@ -41,16 +24,9 @@ def fluxes(domain, kind, data, initial):
 
 
 @pytest.mark.parametrize("deformed", [False, True], ids=["rectangle", "trapezoid"])
-def test_affine_dirichlet_flux_on_each_face(tmp_path, monkeypatch, backend, deformed):
+def test_affine_dirichlet_flux_on_each_face(tmp_path, monkeypatch, backend, deformed, trapezoid_mesh):
     monkeypatch.chdir(tmp_path)
-    path = RECTANGLES
-    if deformed:
-        mesh = meshio.read(path)
-        x, y = mesh.points[:, :2].T
-        height = (y - y.min()) / np.ptp(y)
-        x[:] = x.min() + (x - x.min()) * (1 - .4 * height) + .15 * np.ptp(x) * height
-        path = tmp_path / "trapezoid.msh"
-        meshio.write(path, mesh, file_format="gmsh22")
+    path = trapezoid_mesh if deformed else RECTANGLES
     d = Domain.create_domain(str(path), 2, backend=backend)
     host = d.backend.to_host
 
