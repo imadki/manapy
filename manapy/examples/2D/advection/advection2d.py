@@ -1,6 +1,8 @@
 from mpi4py import MPI
+import argparse
 import os
 import timeit
+import numpy as np
 from manapy.domain import Domain, Partitioning
 from manapy.solvers.advec.tools_utils_compute import initialisation_gaussian_2d
 from manapy.solvers.advec.system import AdvectionSolver
@@ -24,7 +26,12 @@ filename = "uns_square.msh"
 dim = 2
 mesh_path = os.path.join(MESH_DIR, filename)
 
-domain = Domain.create_domain(mesh_path, dim, Partitioning.Par_Nodal, recreate=True)
+parser = argparse.ArgumentParser(description="Run the 2D advection example.")
+parser.add_argument("--backend", choices=("python", "numba", "cpp", "numba-cuda", "cpp-cuda"),
+                    default="numba", help="compute backend (default: numba)")
+domain = Domain.create_domain(mesh_path, dim, Partitioning.Par_Nodal,
+                              recreate=True, backend=parser.parse_args().backend)
+backend = domain.backend
 faces = domain.faces
 cells = domain.cells
 halos = domain.halos
@@ -64,7 +71,15 @@ P = Variable(domain=domain)
 
 S = AdvectionSolver(ne, vel=(u, v), order=2, cfl=0.8)
 
-initialisation_gaussian_2d(ne.cell, u.cell, v.cell, P.cell, cells.center, Pinit)
+fields = (ne, u, v, P)
+field_names = ["ne", "u", "v", "P"]
+# The Gaussian initializer expects host arrays.
+initial = [np.empty(field.cell.shape, dtype=field.cell.dtype) if backend.is_gpu else field.cell
+           for field in fields]
+initialisation_gaussian_2d(*initial, np.asarray(cells.center), Pinit)
+if backend.is_gpu:
+  for field, data in zip(fields, initial):
+    backend.copy(field.cell, data)
 f = lambda x, y, z: Pinit * (1. - x)
 COMM.Barrier()
 
@@ -75,8 +90,8 @@ if RANK == 0: print("Start While loop ...")
 
 while time < tfinal:
 
-  u.face[:] = 2.
-  v.face[:] = 0.
+  backend.assign(u.face, 2.)
+  backend.assign(v.face, 0.)
 
   u.interpolate_facetocell()
   v.interpolate_facetocell()
@@ -103,10 +118,11 @@ while time < tfinal:
       v.update_ghost_value()
       v.interpolate_celltonode()
 
-      domain.save_on_node_multi(["ne", "u", "v", "P"],
-                                [ne.node, u.node, v.node, P.node], d_t, time, niter, miter)
+      domain.save_on_node_multi(field_names, [backend.to_host(field.node) for field in fields],
+                                d_t, time, niter, miter)
     else:
-      domain.save_on_cell_multi(["ne", "u", "v", "P"], [ne.cell, u.cell, v.cell, P.cell], d_t, time, niter, miter)
+      domain.save_on_cell_multi(field_names, [backend.to_host(field.cell) for field in fields],
+                                d_t, time, niter, miter)
     miter += 1
 
   niter += 1

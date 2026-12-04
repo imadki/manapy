@@ -13,6 +13,8 @@ NB_MODULE(_core, m) {
   m.doc() = "manapy domain (mesh connectivity/geometry) kernels compiled for "
             "float" MANAPY_COMPUTE_STR(MANAPY_COMPUTE_FLOAT_BITS) " data and int"
             MANAPY_COMPUTE_STR(MANAPY_COMPUTE_INT_BITS) " indices";
+  // Version 1 uses area-weighted face normals and full ghost-to-cell distances.
+  m.attr("geometry_api_version") = 1;
 
   register_count_max_node_cellid(m);
   register_create_node_cellid(m);

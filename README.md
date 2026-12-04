@@ -77,9 +77,13 @@ Pass `backend=` to `Mesh`, `Mesh.rectangle`, or `Domain.create_domain`. For exam
 Install `manapy[cpp]` or `manapy[cpp-cuda]` to use the corresponding native
 package. The native bindings cover domain setup, field and boundary operations,
 advection, diffusion, and advection-diffusion. Mesh partitioning uses `manapy-part`
-for all backends. The Numba CUDA advection-diffusion solver supports 2D upwind.
+for all backends. The Numba CUDA advection-diffusion solver supports the four
+advection flux schemes in 2D.
 
-To build the native modules from this checkout, use CMake 3.26 or later, a C++20
+The native backends check the geometry API before creating a mesh. The
+`manapy-compute` 0.1.0 wheel uses older face normals and boundary distances.
+If a compatible wheel is unavailable, install the base package and build the
+native modules from this checkout with CMake 3.26 or later, a C++20
 compiler, and a CUDA toolkit. The C++ and CUDA sources live in `manapy/c_api/src`.
 
 ```bash
@@ -131,6 +135,18 @@ the others drive the solvers directly. Mesh sources (gmsh `.geo`) are in
 python3 -m pytest tests                 # serial
 mpirun -n 4 python3 -m pytest tests     # parallel paths
 ```
+
+To compare the five compute backends directly, run the following from the
+repository root with the compatible native modules, CUDA, CuPy and MPI available.
+
+```bash
+python3 -m pytest -q tests/test_backend_parity.py --require-all-backends
+```
+
+Each case compares the results from Numba, C++, Numba-CUDA and C++-CUDA with
+a Python run on the same mesh. The comparisons cover geometry, reconstruction,
+transport over three time steps, Poisson assembly and solutions, and halo
+exchange on two MPI ranks. The strict option makes a missing backend fail the run.
 
 ## Documentation
 

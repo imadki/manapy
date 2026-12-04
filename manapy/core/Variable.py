@@ -245,9 +245,10 @@ class Variable:
   @staticmethod
   def _sample_boundary(value, points):
     try:
-      return value(*points.T)
+      samples = value(*points.T)
     except (TypeError, ValueError):
-      return np.array([value(*point) for point in points])
+      samples = [value(*point) for point in points]
+    return np.asarray(samples, dtype=types.np_float_type)
 
   def _reconstruction_ghost(self, stencil, cell, trace):
     if stencil is None:

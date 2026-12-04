@@ -110,7 +110,7 @@ class AdvectionDiffusionSolver:
         get_kernel_time_step,
         get_kernel_update_new_value,
       )
-      self._explicitscheme_convective = get_kernel_explicitscheme_convective_2d()
+      self._explicitscheme_convective = get_kernel_explicitscheme_convective_2d(self.scheme)
       self._explicitscheme_dissipative = get_kernel_explicitscheme_dissipative()
       self._time_step = get_kernel_time_step()
       self._update_new_value = get_kernel_update_new_value()

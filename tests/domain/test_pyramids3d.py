@@ -1,5 +1,4 @@
 """Geometry and MPI connectivity of three pyramids sharing a base, a side or an edge."""
-from importlib.util import find_spec
 import os
 from pathlib import Path
 import shutil
@@ -96,16 +95,13 @@ def verify(backend, ranks):
         check_affine_operators(dom)
 
 
-@pytest.mark.parametrize("backend", ["python", "numba", "cpp"])
 @pytest.mark.parametrize("ranks", [pytest.param(1, id="serial"),
                                    pytest.param(2, id="mpi2", marks=pytest.mark.mpi),
                                    pytest.param(3, id="mpi3", marks=pytest.mark.mpi)])
-def test_pyramids(tmp_path, monkeypatch, backend, ranks):
-    if backend == "cpp" and find_spec(f"manapy_compute_{types.FLOAT_TYPE[5:]}_{types.INT_TYPE[3:]}") is None:
-        pytest.skip("native backend unavailable")
+def test_pyramids(tmp_path, monkeypatch, cpu_backend, ranks):
     monkeypatch.chdir(tmp_path)
     if ranks == 1:
-        verify(backend, ranks)
+        verify(cpu_backend, ranks)
         return
     if shutil.which("mpirun") is None:
         pytest.skip("mpirun unavailable")
@@ -114,7 +110,7 @@ def test_pyramids(tmp_path, monkeypatch, backend, ranks):
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", NUMBA_NUM_THREADS="1")
     options = ["--oversubscribe"] if MPI.get_vendor()[0] == "Open MPI" else []
     subprocess.run(["mpirun", *options, "-n", str(ranks), sys.executable, "-m", "mpi4py",
-                    str(script), backend, str(ranks)], env=env, check=True, timeout=180)
+                    str(script), cpu_backend, str(ranks)], env=env, check=True, timeout=180)
 
 
 if __name__ == "__main__":

@@ -33,7 +33,9 @@ def test_affine_dirichlet_flux_on_each_face(tmp_path, monkeypatch, backend, defo
     def exact(x, y, z):
         return 2. + .8 * x + .5 * y
 
-    u, grad = fluxes(d, "dirichlet", dict.fromkeys(SIDES, exact), exact(*host(d.cells.center).T))
+    values = dict.fromkeys(SIDES, exact)
+    values["in"] = lambda x, y, z: exact(x, y, z).tolist()
+    u, grad = fluxes(d, "dirichlet", values, exact(*host(d.cells.center).T))
     faces = host(d.boundaryfaces)
     np.testing.assert_array_equal(np.sort(host(u.dirichletfaces)), np.sort(faces))
     assert len(faces) > 0

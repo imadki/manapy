@@ -1,6 +1,5 @@
 """MPI mesh with one enclosed partition and a tapered hexahedral interface."""
 from collections import defaultdict
-from importlib.util import find_spec
 import os
 from pathlib import Path
 import shutil
@@ -12,7 +11,7 @@ import numpy as np
 import pytest
 from mpi4py import MPI
 
-from manapy.backends import get_backend, types
+from manapy.backends import get_backend
 from manapy.core import Variable
 from manapy.domain import Domain, Mesh, Partitioning
 from manapy.domain.LocalDomainInterface import LocalDomainInterface
@@ -141,16 +140,13 @@ def verify(path, backend, reference):
 
 
 @pytest.mark.mpi
-@pytest.mark.parametrize("backend", ["python", "numba", "cpp"])
-def test_enclosed_partition(tmp_path, monkeypatch, backend):
+def test_enclosed_partition(tmp_path, monkeypatch, cpu_backend):
     if shutil.which("mpirun") is None:
         pytest.skip("mpirun unavailable")
-    if backend == "cpp" and find_spec(f"manapy_compute_{types.FLOAT_TYPE[5:]}_{types.INT_TYPE[3:]}") is None:
-        pytest.skip("native backend unavailable")
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "tapered.msh"
     write_partitions(path)
-    serial = Domain.create_domain(str(path), 3, backend=backend)
+    serial = Domain.create_domain(str(path), 3, backend=cpu_backend)
     steps, field = evolve_diffusion(serial)
     order = np.argsort(serial.cells.loctoglob)
     np.testing.assert_array_equal(serial.cells.loctoglob[order], np.arange(serial.nbcells))
@@ -160,7 +156,7 @@ def test_enclosed_partition(tmp_path, monkeypatch, backend):
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]),
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", NUMBA_NUM_THREADS="1")
     subprocess.run(["mpirun", *options, "-n", "3", sys.executable, str(Path(__file__).resolve()),
-                    str(path), backend, str(reference)], env=env, check=True, timeout=180)
+                    str(path), cpu_backend, str(reference)], env=env, check=True, timeout=180)
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+from importlib import import_module
 from importlib.util import find_spec
 
 import meshio
@@ -5,23 +6,48 @@ import numpy as np
 import pytest
 
 from manapy.backends import types
+from manapy.backends.native.cpp_backend import IncompatibleNativeKernels, native_module
 from manapy.domain import Domain
 from manapy.helpers import get_test_mesh
 from manapy.testing.test_domain_helper import get_local_domains, get_reference_domain
 
 
-@pytest.fixture(params=["python", "numba", "cpp", "numba-cuda", "cpp-cuda"])
-def backend(request):
+def pytest_addoption(parser):
+  parser.addoption("--require-all-backends", action="store_true",
+                   help="Fail if a requested compute backend is unavailable.")
+
+
+def _require_backend(request):
   name = request.param
+  unavailable = pytest.fail if request.config.getoption("--require-all-backends") else pytest.skip
   if name.endswith("cuda"):
     from numba import cuda
     if not cuda.is_available():
-      pytest.skip("CUDA device unavailable")
+      unavailable(f"{name}: CUDA device unavailable")
+  if name == "cpp-cuda":
+    try:
+      import_module("cupy")
+    except ImportError as exc:
+      unavailable(f"{name}: CuPy unavailable ({exc})")
   if name.startswith("cpp"):
     module = f"manapy_compute_{types.FLOAT_TYPE[5:]}_{types.INT_TYPE[3:]}"
     if find_spec(module) is None:
-      pytest.skip(f"{module} unavailable")
+      unavailable(f"{module} unavailable")
+    try:
+      native_module(types.FLOAT_TYPE, types.INT_TYPE)
+    except IncompatibleNativeKernels as exc:
+      unavailable(str(exc))
   return name
+
+
+@pytest.fixture(params=["python", "numba", "cpp", "numba-cuda", "cpp-cuda"])
+def backend(request):
+  return _require_backend(request)
+
+
+@pytest.fixture(params=["python", "numba", "cpp"])
+def cpu_backend(request):
+  return _require_backend(request)
 
 
 @pytest.fixture(scope="session")

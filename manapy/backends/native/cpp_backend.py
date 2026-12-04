@@ -5,16 +5,27 @@ from manapy.backends import types
 from manapy.backends.cpu import CPUBackend
 
 
+class IncompatibleNativeKernels(ImportError):
+  """The installed kernels use different mesh geometry conventions."""
+
+
 def native_module(float_precision, int_precision):
   package = f"manapy_compute_{float_precision.removeprefix('float')}_{int_precision.removeprefix('int')}"
   try:
-    return import_module(package)
+    native = import_module(package)
   except ModuleNotFoundError as exc:
     if exc.name != package:
       raise
     raise ImportError(
       f"The C++ backends require {package}. Install manapy[cpp] or build the native kernels with CMake."
     ) from exc
+  geometry = import_module(f"{package}.domain._core")
+  if getattr(geometry, "geometry_api_version", None) != 1:
+    raise IncompatibleNativeKernels(
+      f"Incompatible geometry kernels in {geometry.__file__}. Rebuild the native kernels "
+      "from this Manapy checkout and add the build directory to PYTHONPATH, or use backend='numba'."
+    )
+  return native
 
 
 _GRIDSTRIDE_MODULES = {
