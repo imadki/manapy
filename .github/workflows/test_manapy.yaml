@@ -9,6 +9,34 @@ on:
       - main
 
 jobs:
+  gmsh-3d:
+    runs-on: ubuntu-latest
+    env:
+      NUMBA_THREADING_LAYER: workqueue
+      NUMBA_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install Gmsh, Open MPI and Manapy
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gmsh libopenmpi-dev openmpi-bin
+          python -m pip install -e . pytest
+      - name: Test generated 3D meshes, Poisson refinement and periodic MPI fields
+        run: |
+          gmsh -version
+          python -m pytest -q \
+            tests/domain/test_tetrahedrons3d.py::test_structured_box_boundary_matches_tetrahedra \
+            tests/domain/test_operators_3d.py::test_poisson_sine_under_refinement \
+            'tests/domain/test_periodic.py::test_periodic_cross_rank_matches_serial[3d-hex]' \
+            'tests/domain/test_periodic.py::test_periodic_cross_rank_matches_serial[3d-tet]'
+
   test:
     runs-on: ubuntu-latest
     permissions:

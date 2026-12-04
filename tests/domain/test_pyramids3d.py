@@ -13,6 +13,7 @@ from mpi4py import MPI
 from manapy.backends import types
 from manapy.domain import Domain
 from manapy.helpers import get_test_mesh
+from operator_checks_3d import check_affine_operators
 
 
 # Base areas 4, 4 and 3/2, with perpendicular heights 1, 2 and 1.
@@ -92,6 +93,7 @@ def verify(backend, ranks):
         np.testing.assert_array_equal(received[:, 0], halo_ids)
         np.testing.assert_allclose(received[:, 1:], dom.halos.centvol)
         np.testing.assert_allclose(received[:, -1], VOLUMES[halo_ids])
+        check_affine_operators(dom)
 
 
 @pytest.mark.parametrize("backend", ["python", "numba", "cpp"])
