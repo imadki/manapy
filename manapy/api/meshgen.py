@@ -115,6 +115,10 @@ def box(bounds=((0, 1), (0, 1), (0, 1)), n=10, cell_type="tetra",
             f"Transfinite Line {{9, 10, 11, 12}} = {nz + 1};\n"
             'Transfinite Surface "*";\n'
             "Transfinite Volume {1};\n") if transfinite else ""
+  if transfinite and not recombine:
+    # The line loops on y-max and x-min run opposite to the volume's
+    # tetrahedral subdivision. Match the surface diagonals to its outer faces.
+    struct += "Transfinite Surface {5, 6} Right;\n"
   # hexes need the bounding SURFACES recombined to quads first, then the volume
   recomb = ('Recombine Surface "*";\n'
             "Recombine Volume {1};\n") if recombine else ""
