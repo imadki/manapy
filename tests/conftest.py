@@ -1,9 +1,13 @@
+from contextlib import ExitStack
 from importlib import import_module
 from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import meshio
 import numpy as np
 import pytest
+from mpi4py import MPI
 
 from manapy.backends import types
 from manapy.backends.native.cpp_backend import IncompatibleNativeKernels, native_module
@@ -48,6 +52,31 @@ def backend(request):
 @pytest.fixture(params=["python", "numba", "cpp"])
 def cpu_backend(request):
   return _require_backend(request)
+
+
+@pytest.fixture
+def shared_workdir(tmp_path, monkeypatch):
+  comm = MPI.COMM_WORLD
+  with ExitStack() as cleanup:
+    shared = tmp_path
+    if comm.size > 1:
+      # Fall back to the launch directory on clusters with node-local /tmp.
+      for parent in (tmp_path, Path.cwd()):
+        folder = None
+        if comm.rank == 0:
+          try:
+            folder = cleanup.enter_context(TemporaryDirectory(prefix="manapy-", dir=parent))
+          except OSError:
+            pass
+        folder = comm.bcast(folder, root=0)
+        if folder is not None and comm.allreduce(Path(folder).is_dir(), op=MPI.LAND):
+          shared = Path(folder)
+          break
+      else:
+        pytest.fail("The MPI ranks need a shared directory for mesh partitions.")
+      cleanup.callback(comm.Barrier)
+    cleanup.enter_context(monkeypatch.context()).chdir(shared)
+    yield shared
 
 
 @pytest.fixture(scope="session")

@@ -15,6 +15,9 @@
 // themselves; the kernels live in gpu/<kernel>_cuda.cu.
 
 // Scalar conditions on local boundary faces; kernels in gpu/ghost_value_cuda.cu.
+struct DirichletSamples;
+void launch_update_dirichlet_correction(DirichletSamples data, cudaStream_t stream);
+
 void launch_reflect_dirichlet(
     ArrayView<const real_t, 1> cell, ArrayView<const real_t, 1> trace,
     ArrayView<real_t, 1> ghost, ArrayView<const index_t, 1> ids,

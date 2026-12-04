@@ -55,7 +55,20 @@ __global__ void reflect_dirichlet_kernel(
     reflect_dirichlet_entry(j, cell, trace, ghost, ids, owners, correction);
 }
 
+__global__ void update_dirichlet_correction_kernel(DirichletSamples data) {
+  for (index_t j = blockIdx.x * blockDim.x + threadIdx.x; j < data.rows.size(0); j += gridDim.x * blockDim.x)
+    data.update(j);
+}
+
 } // namespace
+
+void launch_update_dirichlet_correction(DirichletSamples data, cudaStream_t stream) {
+  if (data.rows.size(0) == 0)
+    return;
+  constexpr int threads = 256;
+  const int blocks = static_cast<int>(std::min<std::int64_t>((data.rows.size(0) + threads - 1) / threads, 65535));
+  update_dirichlet_correction_kernel<<<blocks, threads, 0, stream>>>(data);
+}
 
 void launch_reflect_dirichlet(
     ArrayView<const real_t, 1> cell, ArrayView<const real_t, 1> trace,

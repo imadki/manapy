@@ -12,6 +12,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 #include "bindings/registry.hpp"
 #include "boundary_compute.cuh"
@@ -111,7 +112,29 @@ void reflect_dirichlet_cuda_py(DCFVec cell, DCFVec trace, DFVec ghost, DCIVec id
   launch_reflect_dirichlet(make_view<const real_t, 1>(cell), make_view<const real_t, 1>(trace),
                               make_view<real_t, 1>(ghost), make_view<const index_t, 1>(ids),
                               make_view<const index_t, 1>(owners), make_view<const real_t, 1>(correction), nullptr);
-  cuda_check(cudaGetLastError(), "reflect_dirichlet kernel launch");
+  cuda_check(manapy_cuda_post_launch(), "reflect_dirichlet kernel launch");
+}
+
+template <typename V, typename I, typename IM, typename M, typename Out>
+void update_dirichlet_correction_py(V faces, V halos, V nodes, I rows, IM samples,
+                                    M weights, M initial, V exact, Out correction) {
+  if (samples.shape(0) != rows.shape(0) || weights.shape(0) != rows.shape(0) ||
+      initial.shape(0) != rows.shape(0) || exact.shape(0) != rows.shape(0) ||
+      samples.shape(1) != weights.shape(1) + 1 || samples.shape(1) != initial.shape(1))
+    throw std::invalid_argument("Inconsistent Dirichlet interpolation stencil dimensions");
+  const DirichletSamples data{make_view<const real_t, 1>(faces), make_view<const real_t, 1>(halos),
+      make_view<const real_t, 1>(nodes), make_view<const index_t, 1>(rows),
+      make_view<const index_t, 2>(samples), make_view<const real_t, 2>(weights),
+      make_view<const real_t, 2>(initial), make_view<const real_t, 1>(exact),
+      make_view<real_t, 1>(correction)};
+  if constexpr (std::is_same_v<V, DCFVec>) {
+    cuda_check(cudaSetDevice(faces.device_id()), "cudaSetDevice");
+    launch_update_dirichlet_correction(data, nullptr);
+    cuda_check(manapy_cuda_post_launch(), "update_dirichlet_correction kernel launch");
+  } else {
+    for (index_t j = 0; j < data.rows.size(0); ++j)
+      data.update(j);
+  }
 }
 
 } // namespace
@@ -135,6 +158,12 @@ void register_ghost_value(nb::module_ &m) {
         nb::arg("ghost").noconvert(), nb::arg("ids"), nb::arg("owners"), nb::arg("correction"));
   m.def("reflect_dirichlet_cuda", &reflect_dirichlet_cuda_py, nb::arg("cell"), nb::arg("trace"),
         nb::arg("ghost").noconvert(), nb::arg("ids"), nb::arg("owners"), nb::arg("correction"));
+  m.def("update_dirichlet_correction", &update_dirichlet_correction_py<CFVec, CIVec, CIMat, CFMat, FVec>,
+        nb::arg("faces"), nb::arg("halos"), nb::arg("nodes"), nb::arg("rows"), nb::arg("samples"),
+        nb::arg("weights"), nb::arg("initial"), nb::arg("exact"), nb::arg("correction").noconvert());
+  m.def("update_dirichlet_correction_cuda", &update_dirichlet_correction_py<DCFVec, DCIVec, DCIMat, DCFMat, DFVec>,
+        nb::arg("faces"), nb::arg("halos"), nb::arg("nodes"), nb::arg("rows"), nb::arg("samples"),
+        nb::arg("weights"), nb::arg("initial"), nb::arg("exact"), nb::arg("correction").noconvert());
 
   m.def("ghost_value_neumann", &ghost_value_py<&ghost_value_neumann>,
         nb::arg("w_c"), nb::arg("w_ghost").noconvert(), nb::arg("face_cellid"),

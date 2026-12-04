@@ -10,7 +10,8 @@ import numpy as np
 from manapy.domain import Domain
 import manapy.backends.types as types
 from manapy.boundary.Boundary import Boundary, update_slip_ghost
-from manapy.boundary.bc_compute import reflect_dirichlet
+from manapy.boundary.bc_compute import reflect_dirichlet, update_dirichlet_correction
+from manapy.boundary.dirichlet import correction_samples
 from types import LambdaType
 from manapy.backends.types import FLOAT_TYPE
 
@@ -86,7 +87,6 @@ class Variable:
     funcs = {
       'facetocell': backend.make_gridstride_kernel(K.facetocell, size_arg=1),
       'celltoface': backend.make_gridstride_kernel(K.celltoface, size_arg=(6, 7, 8)),
-      'reflect_dirichlet': backend.make_gridstride_kernel(reflect_dirichlet, size_arg=3),
     }
     if dim == 2:
       funcs['interp']        = backend.make_gridstride_kernel(K.centertovertex_2d, size_arg=13)
@@ -199,8 +199,13 @@ class Variable:
     self._func_interp   = funcs['interp']
     self._face_gradient = funcs['face_gradient']
     self._local_wall = self._halo_wall = None
+    self._dirichlet_updates = []
     if any(bc is not None and bc.BCtype == "dirichlet" for bc in self._BCs.values()):
+      if 'reflect_dirichlet' not in funcs:
+        funcs.update(reflect_dirichlet=self.backend.make_gridstride_kernel(reflect_dirichlet, size_arg=3),
+                     update_dirichlet_correction=self.backend.make_gridstride_kernel(update_dirichlet_correction, size_arg=3))
       self._reflect_dirichlet = funcs['reflect_dirichlet']
+      self._update_dirichlet_correction = funcs['update_dirichlet_correction']
       ghost = domain.ghost
       faces = ghost.faceid
       self._local_wall = self._dirichlet_stencil(
@@ -209,7 +214,7 @@ class Variable:
       if len(ghost.ext_info_int):
         self._halo_wall = self._dirichlet_stencil(
           np.arange(len(ghost.ext_info_int)), ghost.ext_info_int[:, 0], ghost.ext_info_int[:, 1],
-          ghost.ext_info_flt, domain.halos.centvol, len(self.haloghost))
+          ghost.ext_info_flt, domain.halos.centvol, len(self.haloghost), halo=True)
     self._cell_gradient = funcs['cell_gradient']
     # default 'barth' reuses the kernel already compiled above; any other limiter
     # is compiled lazily on first use (no extra compile cost for the default path).
@@ -222,25 +227,36 @@ class Variable:
     # Alloue dans la memoire du backend (device sous GPU, host sous CPU).
     self.__dict__[name] = self.backend.zeros(self._nbcells, FLOAT_TYPE)
 
-  def _dirichlet_stencil(self, ids, owners, tags, geometry, centers, size):
-    """Cache g(P) - g(F), where P is halfway between a cell and its mirror."""
-    mask = np.zeros(len(ids), dtype=bool)
-    correction = np.zeros(len(ids), dtype=types.np_float_type)
-    for side, bc in self._BCs.items():
-      if bc is None or bc.BCtype != "dirichlet":
+  def _dirichlet_stencil(self, ids, owners, tags, geometry, centers, size, halo=False):
+    """Keep the exact profile at the normal foot until its prescribed samples change."""
+    patches = {side: bc for side, bc in self._BCs.items() if bc is not None and bc.BCtype == "dirichlet"}
+    mask = np.isin(tags, [bc.BCtypeindex for bc in patches.values()])
+    if not np.any(mask):
+      return None
+    ids, owners, tags = ids[mask], owners[mask], tags[mask]
+    face = geometry[mask, 4:7]
+    offset = .5 * (centers[owners, :3] + geometry[mask, :3]) - face
+    exact = np.zeros(len(ids), dtype=types.np_float_type)
+    correction = self.backend.empty(len(ids), types.np_float_type)
+    shifted = np.any(offset != 0., axis=1)
+    for side, bc in patches.items():
+      rows = np.flatnonzero((tags == bc.BCtypeindex) & shifted)
+      if len(rows) == 0:
         continue
-      on_wall = tags == bc.BCtypeindex
-      mask |= on_wall
       value = self._values[side]
-      if np.any(on_wall) and callable(value):
-        foot = .5 * (centers[owners[on_wall], :3] + geometry[on_wall, :3])
-        face = geometry[on_wall, 4:7]
-        correction[on_wall] = self._sample_boundary(value, foot) - self._sample_boundary(value, face)
-    if np.any(mask):
-      return (self.backend.empty(size, types.np_float_type),
-              self.backend.asarray(ids[mask], types.np_int_type),
-              self.backend.asarray(owners[mask], types.np_int_type),
-              self.backend.asarray(correction[mask], types.np_float_type))
+      face_points = face[rows]
+      if callable(value):
+        exact[rows] = (self._sample_boundary(value, face_points + offset[rows])
+                       - self._sample_boundary(value, face_points))
+      anchors = ids[rows] + (self._nbfaces if halo else 0)
+      samples, weights, initial = correction_samples(self.domain, bc, anchors, face_points, offset[rows])
+      stencil = (self.backend.asarray(rows, types.np_int_type), self.backend.asarray(samples, types.np_int_type),
+                 self.backend.asarray(weights, types.np_float_type), self.backend.asarray(initial, types.np_float_type),
+                 self.backend.asarray(exact[rows], types.np_float_type), correction)
+      self._dirichlet_updates.append((bc, stencil))
+    self.backend.copy(correction, exact)
+    return (self.backend.empty(size, types.np_float_type), self.backend.asarray(ids, types.np_int_type),
+            self.backend.asarray(owners, types.np_int_type), correction)
 
   @staticmethod
   def _sample_boundary(value, points):
@@ -610,6 +626,9 @@ class Variable:
       BC.func_haloghost(BC.BCvaluehalo, self.haloghost, self._domain.nodes.haloghostid,
                          self._domain.ghost.ext_info_int, self._domain.ghost.ext_info_flt,
                          BC.BCtypeindex, self._domain.halonodes, halo_constant)
+
+    for bc, stencil in self._dirichlet_updates:
+      self._update_dirichlet_correction(bc.BCvalueface, bc.BCvaluehalo, bc.BCvaluenode, *stencil)
 
     # Coupled slip walls: apply the reflection on the whole velocity group that
     # auto-registered on the domain (in creation order u, v[, w]).

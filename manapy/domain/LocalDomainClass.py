@@ -401,6 +401,14 @@ class LocalDomain:
     node_phyid = utils.create_node_phyid(phy_faces, nb_nodes, self.compute)
 
     self.compute.define_face_name(phy_faces, phy_faces_name, faces, node_phyid, face_haloid, face_oldname, face_name, phyid_to_faceid, face_to_phyid)
+    if self.size > 1:
+      # A periodic halo can touch every vertex of an adjacent wall or local face.
+      # Only a partition interface or periodic boundary can have a halo across it.
+      periodic = np.isin(face_oldname, (11, 22, 33, 44, 55, 66))
+      local = (self.face_cellid[:, 1] >= 0) | ((face_to_phyid >= 0) & ~periodic)
+      false_halos = local & (face_haloid >= 0)
+      face_haloid[false_halos] = -1
+      face_name[false_halos] = face_oldname[false_halos]
 
     return (
       face_oldname,

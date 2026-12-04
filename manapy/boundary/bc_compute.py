@@ -40,6 +40,30 @@ def reflect_dirichlet(start: 'int', stride: 'int', cell: 'float[:]', trace: 'flo
 reflect_dirichlet_2d = reflect_dirichlet
 
 
+def update_dirichlet_correction(start: 'int', stride: 'int', faces: 'float[:]', halos: 'float[:]',
+                                nodes: 'float[:]', rows: 'int[:]', samples: 'int[:,:]',
+                                weights: 'float[:,:]', initial: 'float[:,:]', exact: 'float[:]',
+                                correction: 'float[:]'):
+  for j in range(start, len(rows), stride):
+    unchanged = True
+    anchor = 0.
+    change = 0.
+    for k in range(samples.shape[1]):
+      i = samples[j, k]
+      if i < len(faces):
+        value = faces[i]
+      elif i < len(faces) + len(halos):
+        value = halos[i - len(faces)]
+      else:
+        value = nodes[i - len(faces) - len(halos)]
+      unchanged = unchanged and value == initial[j, k]
+      if k == 0:
+        anchor = value
+      else:
+        change += weights[j, k - 1] * (value - anchor)
+    correction[rows[j]] = exact[j] if unchanged else change
+
+
 def ghost_value_neumann(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'float[:]',
                         face_cellid: 'int[:,:]', bc_faces: 'int[:]', cst: 'float[:]',
                         face_dist_ortho: 'float[:]'):

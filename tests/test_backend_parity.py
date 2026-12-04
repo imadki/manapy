@@ -20,8 +20,9 @@ from manapy.solvers.diffusion.system import DiffusionSolver
 from manapy.solvers.ls.ScipySolver import ScipySolver
 
 
-pytestmark = pytest.mark.parametrize("backend", ["numba", "cpp", "numba-cuda", "cpp-cuda"],
-                                     indirect=True)
+pytestmark = [pytest.mark.usefixtures("shared_workdir"),
+              pytest.mark.parametrize("backend", ["numba", "cpp", "numba-cuda", "cpp-cuda"],
+                                      indirect=True)]
 TRANSPORT_MESHES = ("smallHybrid2D.msh", "smallCuboid.msh")
 
 
@@ -32,11 +33,6 @@ def make_domains(mesh, backend, dim=None):
     candidate = Domain.create_domain(path, dim, backend=backend, recreate=MPI.COMM_WORLD.size == 1)
     assert candidate.backend.name == backend
     return reference, candidate
-
-
-@pytest.fixture(autouse=True)
-def workdir(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
 
 
 def assert_fields(reference, actual):
@@ -55,7 +51,8 @@ def assert_fields(reference, actual):
 
 @pytest.mark.parametrize("mesh", ["smallTriangles.msh", "rectangles.msh", "smallHybrid2D.msh",
                                   "smallTetrahedrons.msh", "smallCuboid.msh", "smallHybrid3d.msh",
-                                  "pyramids3d.msh"])
+                                  pytest.param("pyramids3d.msh", marks=pytest.mark.skipif(
+                                      MPI.COMM_WORLD.size > 3, reason="The pyramid mesh has three cells"))])
 def test_mesh_geometry(backend, mesh):
     def geometry(d):
         host = d.backend.to_host
@@ -140,7 +137,7 @@ def evolve(d, solver_type, *, order=2, scheme="upwind"):
             snapshots[f"haloghost_{step}"] = host(u.haloghost).copy()
         solver.compute_new_val()
         snapshots[f"cell_{step}"] = host(u.cell).copy()
-    assert np.max(np.abs(host(u.cell) - initial)) > 1e-6
+    assert d.comm.allreduce(np.max(np.abs(host(u.cell) - initial)), op=MPI.MAX) > 1e-6
     return snapshots
 
 
@@ -167,25 +164,33 @@ def test_advection_diffusion_2d(backend, scheme):
 
 
 @pytest.mark.parametrize("mesh", ["rectangles.msh", "smallCuboid.msh"])
-def test_periodic_advection(backend, mesh, tmp_path):
+def test_periodic_advection(backend, mesh, shared_workdir):
     dim, source, _ = get_test_mesh(mesh)
-    grid = meshio.read(source)
-    # Opposite x faces have matching vertices on both structured meshes.
-    for block, tags in zip(grid.cells, grid.cell_data["gmsh:physical"]):
-        for axis, (low, high) in enumerate(((11, 22), (4, 3), (5, 6))[:dim]):
-            coords = grid.points[:, axis]
-            vertices = coords[block.data]
-            tags[(vertices == coords.min()).all(axis=1)] = low
-            tags[(vertices == coords.max()).all(axis=1)] = high
-    path = tmp_path / "periodic.msh"
-    meshio.write(path, grid, file_format="gmsh22")
+    path = shared_workdir / "periodic.msh"
+    comm = MPI.COMM_WORLD
+    if comm.rank == 0:
+        grid = meshio.read(source)
+        # Opposite x faces have matching vertices on both structured meshes.
+        for block, tags in zip(grid.cells, grid.cell_data["gmsh:physical"]):
+            for axis, (low, high) in enumerate(((11, 22), (4, 3), (5, 6))[:dim]):
+                coords = grid.points[:, axis]
+                vertices = coords[block.data]
+                tags[(vertices == coords.min()).all(axis=1)] = low
+                tags[(vertices == coords.max()).all(axis=1)] = high
+        meshio.write(path, grid, file_format="gmsh22")
+    comm.Barrier()
     reference, candidate = make_domains(str(path), backend, dim)
-    assert len(reference.periodicboundaryfaces) == len(candidate.periodicboundaryfaces) > 0
+    assert reference.BCs["in"][0] == candidate.BCs["in"][0] == "periodic"
+    np.testing.assert_array_equal(reference.periodicboundaryfaces, candidate.periodicboundaryfaces)
+    for domain in (reference, candidate):
+        walls = np.flatnonzero(np.isin(domain.faces.oldname, (3, 4, 5, 6)))
+        np.testing.assert_array_equal(np.sort(domain.boundaryfaces), walls)
     assert_fields(evolve(reference, AdvectionSolver, scheme="centered"),
                   evolve(candidate, AdvectionSolver, scheme="centered"))
 
 
 @pytest.mark.parametrize("scheme", ["fv", "diamond"])
+@pytest.mark.skipif(MPI.COMM_WORLD.size > 1, reason="ScipySolver requires a single rank")
 def test_poisson(backend, scheme):
     def solve(d):
         field = scalar_field(d)
@@ -197,8 +202,17 @@ def test_poisson(backend, scheme):
     assert_fields(solve(reference), solve(candidate))
 
 
+def compare_distributed_transport(backend):
+    reference, candidate = make_domains("rectangles.msh", backend)
+    assert_fields(evolve(reference, AdvectionDiffusionSolver, scheme="centered"),
+                  evolve(candidate, AdvectionDiffusionSolver, scheme="centered"))
+
+
 @pytest.mark.mpi
 def test_distributed_transport(backend, pytestconfig):
+    if MPI.COMM_WORLD.size > 1:
+        compare_distributed_transport(backend)
+        return
     if shutil.which("mpirun") is None:
         if pytestconfig.getoption("--require-all-backends"):
             pytest.fail("mpirun is required for the distributed comparison")
@@ -213,6 +227,4 @@ def test_distributed_transport(backend, pytestconfig):
 
 if __name__ == "__main__":
     assert MPI.COMM_WORLD.size == 2
-    reference, candidate = make_domains("rectangles.msh", sys.argv[1])
-    assert_fields(evolve(reference, AdvectionDiffusionSolver, scheme="centered"),
-                  evolve(candidate, AdvectionDiffusionSolver, scheme="centered"))
+    compare_distributed_transport(sys.argv[1])

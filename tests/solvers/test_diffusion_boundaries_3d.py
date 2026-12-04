@@ -3,6 +3,7 @@ from pathlib import Path
 import meshio
 import numpy as np
 import pytest
+from mpi4py import MPI
 
 from manapy.core import Variable
 from manapy.domain import Domain
@@ -55,3 +56,32 @@ def test_affine_physical_boundary_3d(tmp_path, monkeypatch, backend, kind, shear
     for actual, derivative in zip((u.gradcellx, u.gradcelly, u.gradcellz), (1., 0., 0.)):
         np.testing.assert_allclose(host(actual), derivative, atol=1e-10, rtol=0)
     np.testing.assert_allclose(host(u.dissipative) / host(d.cells.volume), 0., atol=1e-9, rtol=0)
+
+
+def test_updated_dirichlet_on_stretched_faces(shared_workdir, backend):
+    path = shared_workdir / "stretched.msh"
+    if MPI.COMM_WORLD.rank == 0:
+        mesh = meshio.read(Path(__file__).resolve().parents[1] / "data/meshes/cuboid.msh")
+        mesh.points /= np.ptp(mesh.points, axis=0)
+        mesh.points[:, 1] *= .01
+        mesh.points[:, 0] += .4 * mesh.points[:, 2]
+        meshio.write(path, mesh, file_format="gmsh22")
+    MPI.COMM_WORLD.Barrier()
+    d = Domain.create_domain(str(path), 3, backend=backend)
+    host = d.backend.to_host
+    u = Variable(d, dict.fromkeys(d.BCs, "dirichlet"), dict.fromkeys(d.BCs, 0.))
+    slope = [.7, .3, -.5]
+
+    def impose(target, points):
+        d.backend.copy(target, np.ascontiguousarray(host(points) @ slope, dtype=target.dtype))
+
+    impose(u.cell, d.cells.center)
+    for bc in u.BCs.values():
+        impose(bc.BCvalueface, d.faces.center)
+        impose(bc.BCvaluenode, d.nodes.vertex[:, :3])
+        impose(bc.BCvaluehalo, d.ghost.ext_info_flt[:, 4:7])
+    u.update_halo_value()
+    u.update_ghost_value()
+    u.compute_face_gradient(interpolate=True)
+    for actual, derivative in zip((u.gradfacex, u.gradfacey, u.gradfacez), slope):
+        np.testing.assert_allclose(host(actual), derivative, rtol=0, atol=20000 * np.finfo(u.cell.dtype).eps)

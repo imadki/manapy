@@ -65,6 +65,36 @@ def test_prescribed_neumann_derivative_on_each_face(tmp_path, monkeypatch, backe
     np.testing.assert_allclose(host(u.dissipative) / host(d.cells.volume), 0, atol=1e-10, rtol=0)
 
 
+def test_dirichlet_reconstruction_uses_updated_data(shared_workdir, trapezoid_mesh, backend):
+    d = Domain.create_domain(str(trapezoid_mesh), 2, backend=backend)
+    host = d.backend.to_host
+    field = Variable(d, dict.fromkeys(SIDES, "dirichlet"),
+                     dict.fromkeys(SIDES, lambda x, y, z: x + 2*y))
+    vertices = host(d.nodes.vertex)[:, :2]
+    centers = host(d.cells.center)[:, :2]
+    face_centers = host(d.faces.center)[:, :2]
+    halo_centers = host(d.ghost.ext_info_flt)[:, 4:6]
+    tolerance = 100 * np.finfo(field.cell.dtype).eps
+    for gradient in ([0., 0.], [-.4, .7]):
+        def values(points):
+            return np.ascontiguousarray(points @ gradient, dtype=field.cell.dtype)
+
+        d.backend.copy(field.cell, values(centers))
+        for bc in field.BCs.values():
+            d.backend.copy(bc.BCvalueface, values(face_centers))
+            d.backend.copy(bc.BCvaluenode, values(vertices))
+            d.backend.copy(bc.BCvaluehalo, values(halo_centers))
+        field.update_halo_value()
+        field.update_ghost_value()
+        field.compute_face_gradient(interpolate=True)
+        field.compute_cell_gradient()
+        np.testing.assert_allclose(host(field.node), values(vertices), atol=tolerance)
+        for component, face, cell in zip(gradient, (field.gradfacex, field.gradfacey),
+                                         (field.gradcellx, field.gradcelly)):
+            np.testing.assert_allclose(host(face), component, atol=tolerance)
+            np.testing.assert_allclose(host(cell), component, atol=tolerance)
+
+
 @pytest.mark.parametrize("scheme", ["fv", "diamond"])
 def test_affine_dirichlet_poisson_rhs_reaches_scipy(tmp_path, monkeypatch, backend, scheme):
     from manapy.solvers.ls.ScipySolver import ScipySolver
