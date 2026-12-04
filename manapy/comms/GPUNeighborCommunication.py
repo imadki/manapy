@@ -78,8 +78,9 @@ class GPUNeighborCommunication:
 
   def exchange(self, data, recv_buffer=None):
     if not self._active:
-      # mono-rang / sans voisin : rien recu, on rend le buffer inchange
-      return recv_buffer
+      # A rank with no neighbours still participates in a multirank collective.
+      received = self.base.exchange(np.empty(0, dtype=data.dtype))
+      return recv_buffer if recv_buffer is not None else received
 
     if data.ndim != 1:
       raise NotImplementedError("GPU halo exchange : seulement 1D pour l'instant")
@@ -95,8 +96,9 @@ class GPUNeighborCommunication:
     d_send = self._send_buffer(nsend, data.dtype)
 
     # gather GPU : d_send[i] = d_data[send_indices[i]]
-    grid, block = self.gpu.get_gpu_params(nsend)
-    self._gather[grid, block, self.gpu.stream](d_data, d_send, self._d_send_indices)
+    if nsend:
+      grid, block = self.gpu.get_gpu_params(nsend)
+      self._gather[grid, block, self.gpu.stream](d_data, d_send, self._d_send_indices)
     if self.gpu.stream is not None:
       self.gpu.stream.synchronize()
 

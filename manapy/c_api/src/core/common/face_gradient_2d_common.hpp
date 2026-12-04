@@ -3,6 +3,15 @@
 #include "array_view.hpp"
 #include "precision.hpp"
 
+// The boundary trace is at the face midpoint. correction holds g(foot) - g(midpoint).
+MANAPY_COMPUTE_HOST_DEVICE void reflect_dirichlet_entry(
+    index_t j, ArrayView<const real_t, 1> cell, ArrayView<const real_t, 1> trace,
+    ArrayView<real_t, 1> ghost, ArrayView<const index_t, 1> ids,
+    ArrayView<const index_t, 1> owners, ArrayView<const real_t, 1> correction) {
+  const index_t i = ids(j);
+  ghost(i) = real_t(2) * (trace(i) + correction(j)) - cell(owners(j));
+}
+
 // Which array (and indexing scheme) supplies the value on the far side of a
 // face for a single face-gradient entry (translation of _face_gradient_2d in
 // to_convert.py, which repeats the same math across five index lists that

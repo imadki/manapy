@@ -87,6 +87,7 @@ class Variable:
       'celltoface': backend.make_gridstride_kernel(K.celltoface, size_arg=(6, 7, 8)),
     }
     if dim == 2:
+      funcs['reflect_dirichlet'] = backend.make_gridstride_kernel(K.reflect_dirichlet_2d, size_arg=3)
       funcs['interp']        = backend.make_gridstride_kernel(K.centertovertex_2d, size_arg=13)
       funcs['face_gradient'] = backend.make_gridstride_kernel(K.face_gradient_2d, size_arg=(16, 17, 18, 19, 20))
       funcs['cell_gradient'] = backend.make_gridstride_kernel(K.cell_gradient_2d, size_arg=0)
@@ -196,6 +197,18 @@ class Variable:
     self._celltoface    = funcs['celltoface']
     self._func_interp   = funcs['interp']
     self._face_gradient = funcs['face_gradient']
+    self._local_wall = self._halo_wall = None
+    if self._dim == 2 and any(bc is not None and bc.BCtype == "dirichlet" for bc in self._BCs.values()):
+      self._reflect_dirichlet = funcs['reflect_dirichlet']
+      ghost = domain.ghost
+      faces = ghost.faceid
+      self._local_wall = self._dirichlet_stencil(
+        faces, domain.faces.cellid[faces, 0], domain.faces.name[faces], ghost.info_flt,
+        domain.cells.center, self._nbfaces)
+      if len(ghost.ext_info_int):
+        self._halo_wall = self._dirichlet_stencil(
+          np.arange(len(ghost.ext_info_int)), ghost.ext_info_int[:, 0], ghost.ext_info_int[:, 1],
+          ghost.ext_info_flt, domain.halos.centvol, len(self.haloghost))
     self._cell_gradient = funcs['cell_gradient']
     # default 'barth' reuses the kernel already compiled above; any other limiter
     # is compiled lazily on first use (no extra compile cost for the default path).
@@ -208,6 +221,41 @@ class Variable:
     # Alloue dans la memoire du backend (device sous GPU, host sous CPU).
     self.__dict__[name] = self.backend.zeros(self._nbcells, FLOAT_TYPE)
 
+  def _dirichlet_stencil(self, ids, owners, tags, geometry, centers, size):
+    """Cache g(P) - g(F), where P is halfway between a cell and its mirror."""
+    mask = np.zeros(len(ids), dtype=bool)
+    correction = np.zeros(len(ids), dtype=types.np_float_type)
+    for side, bc in self._BCs.items():
+      if bc is None or bc.BCtype != "dirichlet":
+        continue
+      on_wall = tags == bc.BCtypeindex
+      mask |= on_wall
+      value = self._values[side]
+      if np.any(on_wall) and callable(value):
+        foot = .5 * (centers[owners[on_wall], :3] + geometry[on_wall, :3])
+        face = geometry[on_wall, 4:7]
+        correction[on_wall] = self._sample_boundary(value, foot) - self._sample_boundary(value, face)
+    if np.any(mask):
+      return (self.backend.empty(size, types.np_float_type),
+              self.backend.asarray(ids[mask], types.np_int_type),
+              self.backend.asarray(owners[mask], types.np_int_type),
+              self.backend.asarray(correction[mask], types.np_float_type))
+
+  @staticmethod
+  def _sample_boundary(value, points):
+    try:
+      return value(*points.T)
+    except (TypeError, ValueError):
+      return np.array([value(*point) for point in points])
+
+  def _reconstruction_ghost(self, stencil, cell, trace):
+    if stencil is None:
+      return trace
+    ghost, ids, owners, correction = stencil
+    self.backend.copy(ghost, trace)
+    self._reflect_dirichlet(cell, trace, ghost, ids, owners, correction)
+    return ghost
+
   def _fill_bc_values(self, value, bcfaces, bctypeindex, valueface, valuenode, valuehalo):
     """Fill the face / node / haloghost boundary arrays from a prescribed value.
 
@@ -216,35 +264,19 @@ class Variable:
     """
     bcnodes = np.where(self._domain.nodes.oldname == bctypeindex)[0]
 
-    # Flatten the ragged (node -> haloghost ids) map for the boundary nodes:
-    # the last column holds the per-node count, the others the ghost ids.
-    haloghostid = self._domain.nodes.haloghostid
-    if len(bcnodes):
-      maxg = haloghostid.shape[1] - 1
-      counts = haloghostid[bcnodes, -1]
-      mask = np.arange(maxg)[None, :] < counts[:, None]
-      ghost_ids = haloghostid[bcnodes][:, :maxg][mask]
-    else:
-      ghost_ids = np.empty(0, dtype=haloghostid.dtype)
+    # A corner node can touch different patches. Select each halo ghost by its own face tag.
+    ext = self._domain.ghost.ext_info_int
+    ghost_ids = np.flatnonzero(ext[:, 1] == bctypeindex) if len(ext) else []
 
     fc = self._domain.faces.center
     vx = self._domain.nodes.vertex
     gfc = self._domain.ghost.ext_info_flt
 
     if isinstance(value, LambdaType):
-      try:
-        valueface[bcfaces] = value(fc[bcfaces, 0], fc[bcfaces, 1], fc[bcfaces, 2])
-        valuenode[bcnodes] = value(vx[bcnodes, 0], vx[bcnodes, 1], vx[bcnodes, 2])
-        if len(ghost_ids):
-          valuehalo[ghost_ids] = value(gfc[ghost_ids, 4], gfc[ghost_ids, 5], gfc[ghost_ids, 6])
-      except (TypeError, ValueError):
-        # lambda not vectorizable over arrays: evaluate element by element
-        for i in bcfaces:
-          valueface[i] = value(fc[i, 0], fc[i, 1], fc[i, 2])
-        for i in bcnodes:
-          valuenode[i] = value(vx[i, 0], vx[i, 1], vx[i, 2])
-        for gid in ghost_ids:
-          valuehalo[gid] = value(gfc[gid, 4], gfc[gid, 5], gfc[gid, 6])
+      valueface[bcfaces] = self._sample_boundary(value, fc[bcfaces, :3])
+      valuenode[bcnodes] = self._sample_boundary(value, vx[bcnodes, :3])
+      if len(ghost_ids):
+        valuehalo[ghost_ids] = self._sample_boundary(value, gfc[ghost_ids, 4:7])
 
     elif isinstance(value, (int, float)):
       valueface[bcfaces] = value
@@ -407,6 +439,10 @@ class Variable:
     BCdirichlet = np.asarray(BCdirichlet, dtype=types.np_int_type)
     neumannNHfaces = np.asarray(neumannNHfaces, dtype=types.np_int_type)
     BCneumannNH = np.asarray(BCneumannNH, dtype=types.np_int_type)
+    self._gradient_neumann = None
+    if self._dim == 2 and len(neumannNHfaces):
+      self._gradient_neumann = self.backend.asarray(np.concatenate((neumannfaces, neumannNHfaces)), types.np_int_type)
+
 
     if self.backend.is_gpu:
       neumannfaces = self.backend.asarray(neumannfaces, types.np_int_type)
@@ -504,9 +540,12 @@ class Variable:
                          self._domain.innerfaces, self._domain.boundaryfaces, self._domain.halofaces)
 
   def interpolate_celltonode(self):
-    # self.update_halo_value()
-    # self.update_ghost_value()
-    self._func_interp(self.cell, self.ghost, self.halo, self.haloghost, self._domain.cells.center,
+    ghost = self._reconstruction_ghost(self._local_wall, self.cell, self.ghost)
+    self._interpolate_celltonode(ghost)
+
+  def _interpolate_celltonode(self, ghost):
+    haloghost = self._reconstruction_ghost(self._halo_wall, self.halo, self.haloghost)
+    self._func_interp(self.cell, ghost, self.halo, haloghost, self._domain.cells.center,
                           self._domain.halos.centvol,
                           self._domain.nodes.cellid, self._domain.ghost.info_flt, self._domain.ghost.ext_info_flt, self._domain.nodes.ghostid,
                           self._domain.nodes.haloghostid,
@@ -518,7 +557,9 @@ class Variable:
                           self._domain.nodes.number, self._domain.cells.shift, self.node, self.domain.ghost.faceid)
 
   def compute_cell_gradient(self):
-    self._cell_gradient(self.cell, self.ghost, self.halo, self.haloghost, self._domain.cells.center,
+    ghost = self._reconstruction_ghost(self._local_wall, self.cell, self.ghost)
+    haloghost = self._reconstruction_ghost(self._halo_wall, self.halo, self.haloghost)
+    self._cell_gradient(self.cell, ghost, self.halo, haloghost, self._domain.cells.center,
                             self._domain.cells.cellnid, self._domain.ghost.info_flt, self._domain.ghost.ext_info_flt, self._domain.cells.ghostnid, self._domain.cells.haloghostnid,
                             self._domain.cells.halonid, self._domain.cells.nodeid, self._domain.cells.periodicnid,
                             self._domain.nodes.periodicid,
@@ -538,15 +579,18 @@ class Variable:
     self.domain.halo_comm.exchange(self.gradcellz, recv_buffer=self.gradhalocellz)
     self.domain.halo_comm.exchange(self.psi, recv_buffer=self.psihalo)
 
-  def compute_face_gradient(self):
-
-    self._face_gradient(self.cell, self.ghost, self.halo, self.node, self._domain.faces.cellid,
+  def compute_face_gradient(self, *, interpolate=False):
+    ghost = self._reconstruction_ghost(self._local_wall, self.cell, self.ghost)
+    if interpolate:
+      self._interpolate_celltonode(ghost)
+    neumann = self.neumannfaces if self._gradient_neumann is None else self._gradient_neumann
+    self._face_gradient(self.cell, ghost, self.halo, self.node, self._domain.faces.cellid,
                             self._domain.faces.nodeid,
                             self._domain.faces.halofid, self._domain.faces.airDiamond,
                             self._domain.faces.normal, self._domain.faces.f_1, self._domain.faces.f_2,
                             self._domain.faces.f_3, self._domain.faces.f_4,
                             self.gradfacex, self.gradfacey, self.gradfacez, self._domain.innerfaces,
-                            self._domain.halofaces, self.dirichletfaces, self.neumannfaces,
+                            self._domain.halofaces, self.dirichletfaces, neumann,
                             self._domain.periodicboundaryfaces)
 
   def update_ghost_value(self):
@@ -559,7 +603,7 @@ class Variable:
                      BC.BCfaces,
                      BC.constNH, self._domain.faces.dist_ortho)
       halo_constant = BC.constNHNode
-      if self.backend.uses_native_kernels and BC.BCtype == "neumannNH":
+      if BC.BCtype == "neumannNH":
         halo_constant = BC.constNHGhost
       BC.func_haloghost(BC.BCvaluehalo, self.haloghost, self._domain.nodes.haloghostid,
                          self._domain.ghost.ext_info_int, self._domain.ghost.ext_info_flt,

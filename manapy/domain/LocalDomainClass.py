@@ -458,24 +458,16 @@ class LocalDomain:
     )
 
   def phy_faces_exchange(self, phy_faces_comm, ghost_info_int: 'int[:, :]', ghost_info_flt: 'float[:, :]'):
-    ext_ghost_info_flt = np.zeros(shape=(0, 0), dtype=types.np_float_type)
-    ext_ghost_info_int = np.zeros(shape=(0, 0), dtype=types.np_int_type)
-    if self.size != 1:
-      # Return ghost_ext_info_int # (0=haloext, 1=face_oldname, 2=cell global id)
-      ghost_info_int = ghost_info_int[:, [0, 2, 3]] # only (local_cellid, face_oldname, cell_global_id)
-      # local_cellid it will be replaced with haloext after exchange later in _create_halo_ghost_tables
-      ext_ghost_info_flt = phy_faces_comm.exchange(ghost_info_flt)
-      ext_ghost_info_int = phy_faces_comm.exchange(ghost_info_int)
-    return (
-      ext_ghost_info_flt,
-      ext_ghost_info_int
-    )
+    # The owner's local index is remapped to a halo index in _create_halo_ghost_tables.
+    owners = ghost_info_int[:, [0, 2, 3]]  # local cell, face tag, global cell
+    return phy_faces_comm.exchange(ghost_info_flt), phy_faces_comm.exchange(owners)
 
   @staticmethod
   def _local_share_ghost_info(local_domains: 'LocalDomain[:]'):
     if len(local_domains) == 1:
-      local_domains[0].ext_ghost_info_flt = np.zeros(shape=(0, 0), dtype=types.np_float_type)
-      local_domains[0].ext_ghost_info_int = np.zeros(shape=(0, 0), dtype=types.np_int_type)
+      domain = local_domains[0]
+      domain.ext_ghost_info_flt = domain.ghost_info_flt[:0].copy()
+      domain.ext_ghost_info_int = domain.ghost_info_int[:0, [0, 2, 3]]
       return
 
     size = len(local_domains)
@@ -508,22 +500,18 @@ class LocalDomain:
     # ------------------------------------------------------------------
     for rank in range(size):
       domain : LocalDomain = local_domains[rank]
-      ext_ghost_info_flt = []
-      ext_ghost_info_int = []
+      ext_ghost_info_flt = [domain.ghost_info_flt[:0]]
+      ext_ghost_info_int = [domain.ghost_info_int[:0, [0, 2, 3]]]
 
       neighbors = domain.phyid_neighbor[:, 0]
       for i in range(neighbors.shape[0]):
         sender = neighbors[i]
         (data_indices, data_int, data_flt) = recv_data[sender][rank]
-        ext_ghost_info_flt.extend(data_flt)
-        ext_ghost_info_int.extend(data_int)
+        ext_ghost_info_flt.append(data_flt)
+        ext_ghost_info_int.append(data_int)
 
-      if len(ext_ghost_info_flt) == 0:
-        ext_ghost_info_flt = [[]]
-      if len(ext_ghost_info_int) == 0:
-        ext_ghost_info_int = [[]]
-      domain.ext_ghost_info_flt = np.array(ext_ghost_info_flt, dtype=types.np_float_type)
-      domain.ext_ghost_info_int = np.array(ext_ghost_info_int, dtype=types.np_int_type)
+      domain.ext_ghost_info_flt = np.concatenate(ext_ghost_info_flt)
+      domain.ext_ghost_info_int = np.concatenate(ext_ghost_info_int)
 
 
   def _create_halo_ghost_tables(self, ext_ghost_info_int: 'float[:, :]', node_halophyid: 'int[:, :]', cell_halophyid: 'int[:]', node_haloid: 'int[:, :]', halo_halosext: 'int[:, :]'):

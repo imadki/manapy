@@ -114,7 +114,7 @@ class Mesh:
     nb_faces = 0
     for item in allowed_cells:
       if meshio_mesh_dic.get(item) is not None:
-        nb_faces = len(meshio_mesh_dic[item]) * cell_nb_faces[item]
+        nb_faces += len(meshio_mesh_dic[item]) * cell_nb_faces[item]
 
     # Each internal face has two cells therefore it count two times
     # Each extrnal face has only a neighbor cell therefore it should be only count once

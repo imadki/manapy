@@ -2,6 +2,14 @@ import pytest
 from manapy.testing.test_domain_helper import get_local_domains, get_reference_domain
 from manapy.domain import Domain
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items):
+  for item in items:
+    callspec = getattr(item, "callspec", None)
+    config = callspec.params.get("config") if callspec else None
+    if isinstance(config, dict) and config.get("nb_parts", 1) > 1:
+      item.add_marker(pytest.mark.mpi)
+
 @pytest.fixture(scope="class")
 def config(request):
     return request.param

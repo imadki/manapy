@@ -253,6 +253,11 @@ class LinearSolver:
         ))
 
   def assembly(self):
+    # Host solvers own a NumPy RHS. CUDA kernels must write into a device
+    # buffer whose result is copied back before the host solve or MPI reduction.
+    rhs = self.rhs0
+    if self._gpu and isinstance(rhs, np.ndarray):
+      rhs = self.domain.backend.empty(rhs.shape, rhs.dtype)
     if self.scheme in self.fv_schemes:
       self._get_triplet(self.domain.faces.cellid, self.domain.faces.fv_coeff,
                         self.domain.halos.halosext, self.domain.cells.volume,
@@ -262,7 +267,7 @@ class LinearSolver:
 
       self._get_rhs(self.domain.faces.cellid, self.domain.faces.fv_coeff,
                     self.domain.cells.volume, self.domain.cells.loctoglob,
-                    self.domain.Pbordface, self.rhs0, self.var.dirichletfaces)
+                    self.domain.Pbordface, rhs, self.var.dirichletfaces)
     else:
       self._get_triplet(self.domain.faces.cellid, self.domain.faces.nodeid, self.domain.nodes.vertex,
                         self.domain.faces.halofid,
@@ -284,8 +289,12 @@ class LinearSolver:
                     self.domain.cells.volume, self.domain.nodes.ghostid, self.domain.cells.loctoglob,
                     self.domain.faces.param1, self.domain.faces.param2, self.domain.faces.param3,
                     self.domain.faces.param4, self.domain.Pbordnode, self.domain.Pbordface,
-                    self.rhs0, self.var.BCdirichlet,
+                    rhs, self.var.BCdirichlet,
                     self.matrixinnerfaces, self.domain.halofaces, self.var.dirichletfaces)
+
+    if rhs is not self.rhs0:
+      rhs.copy_to_host(self.rhs0, stream=self.domain.backend.stream)
+      self.domain.backend.synchronize()
 
     # SPD option (shared by every backend via this assembly): manapy builds the
     # Laplacian in its natural div(grad) sign -> negative diagonal -> symmetric

@@ -7,7 +7,7 @@ Exercises the full periodic chain that was restored on this branch:
   * the cell->node interpolation path used for VTK, including edge/corner nodes
     (the 3D "one-sided stencil" division-by-zero fix);
   * mass conservation of a linearly-advected field (nothing leaks at the seam);
-  * cross-rank transparency: a parallel run reproduces the serial mass.
+  * cross-rank agreement on the serial mass and the full 2D field.
 
 Meshes are generated on the fly with gmsh (via manapy.api.meshgen); the whole
 module skips if gmsh is not available. The 3D recipes matter:
@@ -18,10 +18,10 @@ module skips if gmsh is not available. The 3D recipes matter:
            but constrained to the (periodic-copied) surfaces.
 """
 import os
-import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -103,13 +103,12 @@ def _gen(geo, n, dim, path):
 
 @pytest.fixture(scope="module")
 def meshes(tmp_path_factory):
+    if shutil.which("gmsh") is None:
+        pytest.skip("gmsh unavailable")
     d = tmp_path_factory.mktemp("periodic")
     out = {}
     for cid, (geo, n, dim) in _GEOS.items():
-        try:
-            path = _gen(geo, n, dim, str(d / (cid + ".msh")))
-        except Exception as e:                       # gmsh missing / geo error
-            pytest.skip(f"could not generate periodic mesh {cid}: {e}")
+        path = _gen(geo, n, dim, str(d / (cid + ".msh")))
         out[cid] = (path, dim)
     return out
 
@@ -181,10 +180,49 @@ def test_periodic_advection_conserves_mass(meshes, case):
     assert abs(m1 - m0) / m0 < 1e-12                 # mass conserved
 
 
+def test_2d_upwind_translates_periodic_cell_averages(tmp_path, monkeypatch):
+    """Check the translated profile at the same physical time on three grids."""
+    from manapy.solvers.advec.system import AdvectionSolver
+
+    if shutil.which("gmsh") is None:
+        pytest.skip("gmsh unavailable")
+    monkeypatch.chdir(tmp_path)
+    errors = []
+    final_time = 0.2
+    for n in (8, 16, 32):
+        path = _gen(_SQUARE + "\nRecombine Surface {1};", n, 2, str(tmp_path / f"square{n}.msh"))
+        dom = Domain.create_domain(path, 2, backend="python")
+        assert dom.nbcells == n * n and len(dom.periodicboundaryfaces) == 4 * n
+        field = Variable(domain=dom)
+        velocity = tuple(Variable(domain=dom) for _ in range(2))
+        for component, speed in zip(velocity, (1., .25)):
+            component.cell[:] = speed
+            component.face[:] = speed
+        solver = AdvectionSolver(field, velocity, order=1, cfl=.8)
+        x, y = dom.cells.center[:, :2].T
+
+        def exact(time):
+            # Integral average of the Fourier modes over a square of side 1/n.
+            return np.sinc(1 / n) * (np.cos(2*np.pi*(x - time)) + .5*np.sin(2*np.pi*(y - .25*time)))
+
+        field.cell[:] = exact(0.)
+        time = 0.
+        while time < final_time:
+            dt = solver.stepper()
+            assert np.isfinite(dt) and dt > 0
+            solver.dt = min(dt, final_time - time)
+            solver.compute_fluxes()
+            solver.compute_new_val()
+            time += solver.dt
+        reference = exact(final_time)
+        volumes = dom.cells.volume
+        errors.append(np.sqrt((volumes @ (field.cell - reference)**2) / (volumes @ reference**2)))
+    orders = np.log2(np.asarray(errors[:-1]) / errors[1:])
+    assert errors[-1] < .1 and np.all(orders > .8), (errors, orders)
+
+
 # ------------------------------------------------------------------- MPI test
-# Standalone driver: build the periodic domain, advect, and print the (globally
-# reduced) mass. Run once serially and once under mpirun; the cross-rank periodic
-# path is correct iff the two masses agree to ~machine precision.
+# Save the complete distributed field in global mesh order for comparison.
 _MPI_DRIVER = r'''
 import os, numpy as np
 from mpi4py import MPI
@@ -203,42 +241,55 @@ if dim > 2: f = f + 0.03*np.cos(2*np.pi*c[:,2])
 ne.cell[:nb] = f
 vol = np.asarray(dom.cells.volume)[:nb]
 def mass(): return C.allreduce(float(np.sum(ne.cell[:nb]*vol)), MPI.SUM)
-m0 = mass(); t = 0.0
+m0 = mass(); t = 0.0; steps = []
 while t < 0.2:
     for w in vel:
         w.face[:] = 1.0; w.interpolate_facetocell()
-    dt = S.stepper(); t += dt; S.compute_fluxes(); S.compute_new_val()
+    dt = S.stepper()
+    if not np.isfinite(dt) or dt <= 0: raise ValueError(f"invalid time step {dt}")
+    steps.append(dt); t += dt; S.compute_fluxes(); S.compute_new_val()
 m1 = mass()
+parts = C.gather((dom.cells.loctoglob, ne.cell[:nb]), root=0)
 if C.Get_rank() == 0:
-    print("RESULT m0=%.14e m1=%.14e" % (m0, m1))
+    ids, field = (np.concatenate(rows) for rows in zip(*parts))
+    order = np.argsort(ids)
+    np.savez(os.environ["RESULT_FILE"], ids=ids[order], field=field[order], steps=steps, mass=[m0, m1])
 '''
 
 
 def _run_driver(script, mesh, dim, nprocs):
-    env = dict(os.environ, MESH=mesh, DIM=str(dim))
-    launcher = ["mpirun", "-n", str(nprocs)] if nprocs > 1 else []
-    proc = subprocess.run(launcher + [sys.executable, script], env=env,
-                          capture_output=True, text=True, timeout=900)
-    m = re.search(r"RESULT m0=(\S+) m1=(\S+)", proc.stdout)
-    if m is None:
-        raise RuntimeError("driver produced no RESULT line:\n" + proc.stdout + proc.stderr)
-    return float(m.group(1)), float(m.group(2))
+    from mpi4py import MPI
+    result = script.parent / f"field-{nprocs}.npz"
+    env = dict(os.environ, MESH=mesh, DIM=str(dim), RESULT_FILE=str(result))
+    root = Path(__file__).resolve().parents[2]
+    env["PYTHONPATH"] = os.pathsep.join([str(root), env.get("PYTHONPATH", "")])
+    mpi_options = ["--oversubscribe"] if MPI.get_vendor()[0] == "Open MPI" else []
+    launcher = ["mpirun", *mpi_options, "-n", str(nprocs)] if nprocs > 1 else []
+    subprocess.run(launcher + [sys.executable, str(script)], cwd=script.parent, env=env, check=True, timeout=900)
+    with np.load(result, allow_pickle=False) as data:
+        return dict(data)
 
 
-@pytest.mark.parametrize("case", ["2d", "2d-uns", "3d-tet"])
+@pytest.mark.mpi
+@pytest.mark.parametrize("case", ["2d", "2d-uns", "3d-tet", "3d-hex"])
 def test_periodic_cross_rank_matches_serial(meshes, tmp_path, case):
-    """A parallel run (mpirun -n 2) must reproduce the serial mass -- the cross-rank
-    periodic partner (delivered as a translated halo) is transparent."""
+    """Compare the full 2D field across decompositions and the mass in 3D."""
     if shutil.which("mpirun") is None:
         pytest.skip("mpirun not available")
+    import meshio
     path, dim = meshes[case]
-    script = str(tmp_path / "driver.py")
-    with open(script, "w") as fh:
-        fh.write(_MPI_DRIVER)
-    _, m1_serial = _run_driver(script, path, dim, 1)
-    try:
-        _, m1_par = _run_driver(script, path, dim, 2)
-    except Exception as e:                            # e.g. oversubscribe refusal
-        pytest.skip(f"parallel run unavailable: {e}")
-    assert m1_serial != 0.0
-    assert abs(m1_par - m1_serial) / abs(m1_serial) < 1e-9
+    count = sum(len(b.data) for b in meshio.read(path).cells if b.dim == dim)
+    assert count > 0
+    script = tmp_path / "driver.py"
+    script.write_text(_MPI_DRIVER)
+    serial = _run_driver(script, path, dim, 1)
+    for n in ((2, 4) if dim == 2 else (2,)):
+        parallel = _run_driver(script, path, dim, n)
+        for run in (serial, parallel):
+            np.testing.assert_array_equal(run["ids"], np.arange(count))
+            assert run["field"].shape == (count,) and np.isfinite(run["field"]).all()
+            np.testing.assert_allclose(run["mass"][1], run["mass"][0], rtol=1e-12)
+        np.testing.assert_allclose(parallel["mass"], serial["mass"], rtol=1e-12)
+        if dim == 2:
+            np.testing.assert_allclose(parallel["steps"], serial["steps"], rtol=1e-13, atol=0)
+            np.testing.assert_allclose(parallel["field"], serial["field"], rtol=0, atol=1e-12)

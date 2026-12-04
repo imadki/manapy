@@ -29,6 +29,7 @@ meshes_list = [
   (3, f"{test_meshes_folder}/smallCuboid.msh"),
   (3, f"{test_meshes_folder}/smallTetrahedrons.msh"),
   (3, f'{test_meshes_folder}/tetrahedrons.msh'),
+  (3, f"{test_meshes_folder}/pyramids3d.msh"),
   (3, f"{test_meshes_folder}/hybrid3d.msh"),
   (3, f"{test_meshes_folder}/smallHybrid3d.msh"),
 ]

@@ -10,6 +10,7 @@
 #include <string>
 
 #include "bindings/registry.hpp"
+#include "common/face_gradient_2d_common.hpp"
 #include "variable_compute.cuh"
 #include "variable_compute.hpp"
 
@@ -99,9 +100,31 @@ void face_gradient_2d_cuda_py(
   cuda_check(cudaGetLastError(), "face_gradient_2d kernel launch");
 }
 
+void reflect_dirichlet_2d_py(CFVec cell, CFVec trace, FVec ghost, CIVec ids, CIVec owners, CFVec correction) {
+  const auto c = make_view<const real_t, 1>(cell), t = make_view<const real_t, 1>(trace);
+  const auto g = make_view<real_t, 1>(ghost);
+  const auto f = make_view<const index_t, 1>(ids), k = make_view<const index_t, 1>(owners);
+  const auto delta = make_view<const real_t, 1>(correction);
+  for (index_t j = 0; j < f.size(0); ++j)
+    reflect_dirichlet_entry(j, c, t, g, f, k, delta);
+}
+
+void reflect_dirichlet_2d_cuda_py(DCFVec cell, DCFVec trace, DFVec ghost, DCIVec ids, DCIVec owners, DCFVec correction) {
+  cuda_check(cudaSetDevice(cell.device_id()), "cudaSetDevice");
+  launch_reflect_dirichlet_2d(make_view<const real_t, 1>(cell), make_view<const real_t, 1>(trace),
+                              make_view<real_t, 1>(ghost), make_view<const index_t, 1>(ids),
+                              make_view<const index_t, 1>(owners), make_view<const real_t, 1>(correction), nullptr);
+  cuda_check(cudaGetLastError(), "reflect_dirichlet_2d kernel launch");
+}
+
 } // namespace
 
 void register_face_gradient_2d(nb::module_ &m) {
+  m.def("reflect_dirichlet_2d", &reflect_dirichlet_2d_py, nb::arg("cell"), nb::arg("trace"),
+        nb::arg("ghost").noconvert(), nb::arg("ids"), nb::arg("owners"), nb::arg("correction"));
+  m.def("reflect_dirichlet_2d_cuda", &reflect_dirichlet_2d_cuda_py, nb::arg("cell"), nb::arg("trace"),
+        nb::arg("ghost").noconvert(), nb::arg("ids"), nb::arg("owners"), nb::arg("correction"));
+
   m.def("face_gradient_2d", &face_gradient_2d_py, nb::arg("w_c"),
         nb::arg("w_ghost"), nb::arg("w_halo"), nb::arg("w_node"),
         nb::arg("face_cellid"), nb::arg("faces"), nb::arg("face_halofid"),

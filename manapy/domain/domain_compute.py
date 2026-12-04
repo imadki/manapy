@@ -206,8 +206,8 @@ def _create_cell_faces(nodes: 'int[:]', out_faces: 'int[:, :]', size_info: 'int[
     'triangle': {'line': [[0, 1], [1, 2], [2, 0]]},
     'rectangle': {'line': [[0, 1], [1, 2], [2, 3], [3, 0]},
     'tet': {'tri': [[0, 1, 2], [0, 1, 3], [0, 2, 3], [1, 2, 3]]},
-    'hex': {'quad': [[0, 1, 2, 3], [0, 1, 4, 5], [1, 2, 5, 6],
-                     [2, 3, 6, 7], [0, 3, 4, 7], [4, 5, 6, 7]]},
+    'hex': {'quad': [[0, 1, 2, 3], [0, 1, 5, 4], [1, 2, 6, 5],
+                     [2, 3, 7, 6], [0, 3, 7, 4], [4, 5, 6, 7]]},
     'pyr': {'quad': [[0, 1, 2, 3]],
             'tri': [[0, 1, 4], [1, 2, 4], [2, 3, 4], [0, 3, 4]]}
 
@@ -281,26 +281,26 @@ def _create_cell_faces(nodes: 'int[:]', out_faces: 'int[:, :]', size_info: 'int[
 
     out_faces[1][0] = nodes[0]
     out_faces[1][1] = nodes[1]
-    out_faces[1][2] = nodes[4]
-    out_faces[1][3] = nodes[5]
+    out_faces[1][2] = nodes[5]
+    out_faces[1][3] = nodes[4]
     size_info[1] = 4
 
     out_faces[2][0] = nodes[1]
     out_faces[2][1] = nodes[2]
-    out_faces[2][2] = nodes[5]
-    out_faces[2][3] = nodes[6]
+    out_faces[2][2] = nodes[6]
+    out_faces[2][3] = nodes[5]
     size_info[2] = 4
 
     out_faces[3][0] = nodes[2]
     out_faces[3][1] = nodes[3]
-    out_faces[3][2] = nodes[6]
-    out_faces[3][3] = nodes[7]
+    out_faces[3][2] = nodes[7]
+    out_faces[3][3] = nodes[6]
     size_info[3] = 4
 
     out_faces[4][0] = nodes[0]
     out_faces[4][1] = nodes[3]
-    out_faces[4][2] = nodes[4]
-    out_faces[4][3] = nodes[7]
+    out_faces[4][2] = nodes[7]
+    out_faces[4][3] = nodes[4]
     size_info[4] = 4
 
     out_faces[5][0] = nodes[4]
@@ -433,30 +433,6 @@ def _create_info(
 # #########################################################
 # #########################################################
 
-def _triangle_area_3d(a: 'float[:]', b: 'float[:]', c: 'float[:]'):
-  u = b - a
-  v = c - a
-
-  # cross
-  cross_x = u[1] * v[2] - u[2] * v[1]
-  cross_y = u[2] * v[0] - u[0] * v[2]
-  cross_z = u[0] * v[1] - u[1] * v[0]
-  area = np.sqrt(cross_x * cross_x + cross_y * cross_y + cross_z * cross_z)
-  return area * 0.5
-
-
-def _triangle_normal_3d(a: 'float[:]', b: 'float[:]', c: 'float[:]'):
-  u = b - a
-  v = c - a
-
-  # cross
-  cross = np.zeros(shape=3, dtype=a.dtype)
-  cross[0] = u[1] * v[2] - u[2] * v[1]
-  cross[1] = u[2] * v[0] - u[0] * v[2]
-  cross[2] = u[0] * v[1] - u[1] * v[0]
-  return cross
-
-
 def _compute_face_info_2d(faces: 'int[:, :]', nodes: 'float[:, :]', face_cellid: 'int[:, :]',
                           cell_center: 'float[:, :]', face_measure: 'float[:]', face_center: 'float[:, :]',
                           face_normal: 'float[:, :]'):
@@ -496,32 +472,22 @@ def _compute_face_info_3d(faces: 'int[:, :]', nodes: 'float[:, :]', face_cellid:
     nb_vertex = faces[i, -1]
     points = nodes[faces[i, 0:nb_vertex]]
 
-    measure = 0
-    normal = np.zeros(shape=3, dtype=points.dtype)
-    if nb_vertex == 3:  # Triangle
-      measure = _triangle_area_3d(points[0], points[1], points[2])
-      normal[:] = _triangle_normal_3d(points[0], points[1], points[2])
-    elif nb_vertex == 4:  # Rectangle
-      measure = _triangle_area_3d(points[0], points[1], points[2]) + _triangle_area_3d(points[0], points[3], points[2])
-      normal[:] = _triangle_normal_3d(points[0], points[1], points[2]) * 2
-
-    # Face Measure
-    face_measure[i] = measure
-
-    # Center
+    # For cyclic vertices A,B,C,D the area vector is AC x BD / 2.
+    # Taking D = C gives the same formula for a triangle.
+    normal = np.cross(points[2] - points[0], points[-1] - points[1])
+    normal *= 0.5
+    face_measure[i] = np.linalg.norm(normal)
     center = np.sum(points, axis=0) / nb_vertex
     face_center[i] = center[0:3]
 
-    # Face Normal
     snorm = cell_center[face_cellid[i, 0]] - center
-    if (np.dot(normal, snorm)) > 0:
+    if np.dot(normal, snorm) > 0:
       normal *= -1
-    face_normal[i] = normal * 0.5  # 0.5 applicable to tetra and hexa
+    face_normal[i] = normal
 
-    # Calcul du binormal
-    u = nodes[faces[i][1]] - nodes[faces[i][0]]
+    u = points[1] - points[0]
     face_tangent[i] = u
-    face_binormal[i] = 0.5 * np.cross(u, normal)
+    face_binormal[i] = np.cross(u, normal)
 
 
 
@@ -1052,21 +1018,19 @@ def _face_gradient_info_3d(face_cellid: 'int[:,:]', faces: 'int[:,:]', face_to_p
     else:
       raise RuntimeError("face_to_phyid[i]")
 
-    s1 = v_2 - nodes[i_2][0:dim]
-    s2 = nodes[i_4][0:dim] - nodes[i_2][0:dim]
-    s3 = v_1 - nodes[i_2][0:dim]
-    face_f1[i][:] = (0.5 * np.cross(s1, s2)) + (0.5 * np.cross(s2, s3))
+    ac = nodes[i_3][0:dim] - nodes[i_1][0:dim]
+    bd = nodes[i_4][0:dim] - nodes[i_2][0:dim]
+    lr = v_2 - v_1
+    # The two tangential coefficients must follow the same winding as the
+    # outward area vector even when the other cell supplied the face nodes.
+    scale = 0.5 if np.dot(np.cross(ac, bd), face_normal[i]) >= 0 else -0.5
+    face_f1[i][:] = scale * np.cross(lr, bd)
+    face_f2[i][:] = scale * np.cross(ac, lr)
 
-    s4 = v_2 - nodes[i_3][0:dim]
-    s5 = nodes[i_1][0:dim] - nodes[i_3][0:dim]
-    s6 = v_1 - nodes[i_3][0:dim]
-    face_f2[i][:] = (0.5 * np.cross(s4, s5)) + (0.5 * np.cross(s5, s6))
-
-    s7 = v_2 - v_1
     n0 = face_normal[i, 0]
     n1 = face_normal[i, 1]
     n2 = face_normal[i, 2]
-    face_air_diamond[i] = (n0 * s7[0]) + (n1 * s7[1]) + (n2 * s7[2])
+    face_air_diamond[i] = (n0 * lr[0]) + (n1 * lr[1]) + (n2 * lr[2])
 
     if face_air_diamond[i] == 0:
       raise RuntimeError("div 0")
@@ -1410,42 +1374,21 @@ def _dist_ortho_function_2d(d_innerfaces: 'int[:]', d_boundaryfaces: 'int[:]', f
                             cell_center: 'float[:,:]', face_center: 'float[:,:]', face_normal: 'float[:,:]',
                             face_dist_ortho: 'float[:]'):
   for i in range(d_boundaryfaces.shape[0]):
-    bf = d_boundaryfaces[i]
-    K = face_cellid[bf, 0]
-    u0 = face_normal[bf, 0]
-    u1 = face_normal[bf, 1]
-    v0 = cell_center[K, 0] - face_center[bf, 0]
-    v1 = cell_center[K, 1] - face_center[bf, 1]
-    dot = v0 * u0 + v1 * u1
-    projection0 = cell_center[K, 0] - dot * u0
-    projection1 = cell_center[K, 1] - dot * u1
-    dx = cell_center[K, 0] - projection0
-    dy = cell_center[K, 1] - projection1
-    face_dist_ortho[bf] = 2. * math.sqrt(dx * dx + dy * dy)
+    face = d_boundaryfaces[i]
+    cell = face_cellid[face, 0]
+    nx, ny = face_normal[face, 0], face_normal[face, 1]
+    dx = cell_center[cell, 0] - face_center[face, 0]
+    dy = cell_center[cell, 1] - face_center[face, 1]
+    face_dist_ortho[face] = 2. * abs(dx * nx + dy * ny) / math.sqrt(nx * nx + ny * ny)
 
   for i in range(d_innerfaces.shape[0]):
-    bf = d_innerfaces[i]
-    K = face_cellid[bf, 0]
-    L = face_cellid[bf, 1]
-    u0 = face_normal[bf, 0]
-    u1 = face_normal[bf, 1]
+    face = d_innerfaces[i]
+    left, right = face_cellid[face, 0], face_cellid[face, 1]
+    nx, ny = face_normal[face, 0], face_normal[face, 1]
+    dx = cell_center[right, 0] - cell_center[left, 0]
+    dy = cell_center[right, 1] - cell_center[left, 1]
+    face_dist_ortho[face] = abs(dx * nx + dy * ny) / math.sqrt(nx * nx + ny * ny)
 
-    v0 = cell_center[K, 0] - face_center[bf, 0]
-    v1 = cell_center[K, 1] - face_center[bf, 1]
-    dot = v0 * u0 + v1 * u1
-    projection0 = cell_center[K, 0] - dot * u0
-    projection1 = cell_center[K, 1] - dot * u1
-    dx = cell_center[K, 0] - projection0
-    dy = cell_center[K, 1] - projection1
-
-    v0_bis = cell_center[L, 0] - face_center[bf, 0]
-    v1_bis = cell_center[L, 1] - face_center[bf, 1]
-    dot_bis = v0_bis * u0 + v1_bis * u1
-    projection0_bis = cell_center[L, 0] - dot_bis * u0
-    projection1_bis = cell_center[L, 1] - dot_bis * u1
-    dx_bis = cell_center[L, 0] - projection0_bis
-    dy_bis = cell_center[L, 1] - projection1_bis
-    face_dist_ortho[bf] = math.sqrt(dx * dx + dy * dy) + math.sqrt(dx_bis * dx_bis + dy_bis * dy_bis)
 
 
 # #########################################################
@@ -1690,7 +1633,7 @@ def setup(dim):
     _agnostic_done = True
 
   if dim not in _dims_done:
-    global _distance_2d, _triangle_area_3d, _triangle_normal_3d
+    global _distance_2d
     global compute_face_info_2d, compute_face_info_3d
     global face_gradient_info_2d, face_gradient_info_3d
     global variables_2d, variables_3d, dist_ortho_function_2d
@@ -1702,8 +1645,6 @@ def setup(dim):
       variables_2d = compile(_variables_2d)
       dist_ortho_function_2d = compile(_dist_ortho_function_2d)
     elif dim == 3:
-      _triangle_area_3d = compile(_triangle_area_3d)
-      _triangle_normal_3d = compile(_triangle_normal_3d)
       compute_face_info_3d = compile(_compute_face_info_3d)
       face_gradient_info_3d = compile(_face_gradient_info_3d)
       variables_3d = compile(_variables_3d)

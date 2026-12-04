@@ -38,10 +38,10 @@ Face definitions (meshio convention)
 'hex':
     {'quad': [
         [0, 1, 2, 3],
-        [0, 1, 4, 5],
-        [1, 2, 5, 6],
-        [2, 3, 6, 7],
-        [0, 3, 4, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [0, 3, 7, 4],
         [4, 5, 6, 7]
     ]}
 
@@ -447,7 +447,7 @@ class Face:
                            # layout: [[nx, ny, nz], ...]
                            # Note: Looping through cell.faceid does not guarantee that the face normal is outward for the current cell (the cell may be the right cell). use cell._nf
 
-        '_mesure',         # face measure (length in 2D, area in 3D)
+        '_mesure',         # norm of the area vector in 3D (projected area for a warped quad), edge length in 2D
                            # shape: (nb_faces,)
 
         '_center',         # face center coordinates
@@ -498,7 +498,7 @@ class Face:
                            # shape: (nb_faces, 3)
                            # computed as:
                            # u = nodes[node_1] - nodes[node_0]
-                           # binormal = 0.5 * cross(u, normal)
+                           # binormal = cross(u, faces.normal)
 
         '_dist_ortho',  # orthogonal distance associated with each face
                         # shape: (nb_faces,) shape=0 in 2D

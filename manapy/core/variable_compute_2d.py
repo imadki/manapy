@@ -241,6 +241,13 @@ def centertovertex_2d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'fl
     w_n[i] = acc
 
 
+def reflect_dirichlet_2d(start: 'int', stride: 'int', cell: 'float[:]', trace: 'float[:]',
+                         ghost: 'float[:]', ids: 'int[:]', owners: 'int[:]', correction: 'float[:]'):
+  for j in range(start, ids.shape[0], stride):
+    i = ids[j]
+    ghost[i] = 2. * (trace[i] + correction[j]) - cell[owners[j]]
+
+
 def face_gradient_2d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'float[:]',
                      w_halo: 'float[:]', w_node: 'float[:]', face_cellid: 'int[:,:]', faces: 'int[:,:]',
                      face_halofid: 'int[:]', face_airDiamond: 'float[:]', face_normal: 'float[:,:]',
