@@ -203,6 +203,19 @@ def verify(backend, reference, case):
             np.testing.assert_allclose(host(owned), exact, rtol=0, atol=1e-10)
             np.testing.assert_allclose(host(halo), exact, rtol=0, atol=1e-10)
 
+    # Only the face owners receive the new trace. The same global cell must
+    # see the same diffusion operator when the partition moves a wall face.
+    u = Variable(d, dict.fromkeys(SIDES, "dirichlet"), dict.fromkeys(SIDES, 0.))
+    solver = DiffusionSolver(u, velocity, Dxx=1., Dyy=1.)
+    def profile(x, y):
+        return np.sin(.63*x) + .7*np.cos(1.4*y) + .06*x*y
+    d.backend.copy(u.cell, profile(x, y))
+    trace = profile(*host(d.faces.center)[:, :2].T)
+    for bc in u.BCs.values():
+        d.backend.copy(bc.BCvalueface, trace)
+    solver.compute_fluxes()
+    laplacian = host(u.dissipative) / host(d.cells.volume)
+
     # A non-affine field exercises actual time evolution across interfaces.
     u = Variable(domain=d)
     solver = DiffusionSolver(u, velocity, Dxx=1., Dyy=1., cfl=.2)
@@ -220,15 +233,16 @@ def verify(backend, reference, case):
     assert change > 1e-6, f"Diffusion did not evolve the initial field ({change=})"
     final_mass = comm.allreduce(float(host(d.cells.volume) @ field))
     np.testing.assert_allclose(final_mass, mass, rtol=1e-12)
-    parts = comm.gather((host(d.cells.loctoglob), field), root=0)
+    parts = comm.gather((host(d.cells.loctoglob), field, laplacian), root=0)
     if comm.rank == 0:
-        ids, field = (np.concatenate(rows) for rows in zip(*parts))
+        ids, field, laplacian = (np.concatenate(rows) for rows in zip(*parts))
         order = np.argsort(ids)
         np.testing.assert_array_equal(ids[order], np.arange(100 if case == "interior" else 8))
         if comm.size == 1:
-            np.savez(reference, field=field[order], time=time)
+            np.savez(reference, field=field[order], time=time, laplacian=laplacian[order])
         else:
             with np.load(reference, allow_pickle=False) as serial:
+                np.testing.assert_allclose(laplacian[order], serial["laplacian"], rtol=0, atol=1e-12)
                 np.testing.assert_allclose(time, serial["time"], rtol=1e-13, atol=0)
                 np.testing.assert_allclose(field[order], serial["field"], rtol=0, atol=1e-12, equal_nan=False)
                 print(f"{comm.size} ranks, max serial field error {max(abs(field[order]-serial['field'])):.3e}")

@@ -100,4 +100,5 @@ def test_diamond_geometry(domain):
                                 opposite - domain.cells.center[left]])
         vectors = np.column_stack([domain.faces.f_1[fid], domain.faces.f_2[fid], domain.faces.normal[fid]])
         assert domain.faces.airDiamond[fid] > 0
-        np.testing.assert_allclose(vectors @ differences / domain.faces.airDiamond[fid], np.eye(3), atol=1e-12)
+        np.testing.assert_allclose(vectors @ differences / domain.faces.airDiamond[fid], np.eye(3),
+                                   atol=max(1e-12, 10*np.finfo(vectors.dtype).eps))

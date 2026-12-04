@@ -53,22 +53,27 @@ def test_affine_interpolation_gradients_and_laplacian(tmp_path, monkeypatch, bac
         domain.backend.copy(field.ghost, ghosts)
         domain.backend.copy(field.cell, np.ascontiguousarray(centers[:, axis]))
 
+        # Differentiation amplifies field roundoff by the inverse cell length.
+        value_tol = 16 * np.finfo(field.cell.dtype).eps * max(1., np.max(abs(centers[:, axis])))
+        inverse_length = np.max(np.linalg.norm(host(domain.cells.nf), axis=2).sum(axis=1) / volumes)
+        gradient_tol = max(1e-10, value_tol * inverse_length)
+        laplacian_tol = max(1e-9, gradient_tol * inverse_length)
         # An unwritten entry must fail even where the exact value is zero.
         domain.backend.assign(field.node, np.nan)
         domain.backend.assign(field.dissipative, np.nan)
         field.interpolate_celltonode()
-        np.testing.assert_allclose(host(field.node), vertices[:, axis], rtol=0, atol=1e-10,
+        np.testing.assert_allclose(host(field.node), vertices[:, axis], rtol=0, atol=max(1e-10, value_tol),
                                    err_msg=f"nodal interpolation of {coordinate}")
         field.compute_cell_gradient()
         diffusion.explicit_dissipative()
         for component, (cell, face) in enumerate(((field.gradcellx, field.gradfacex),
                                                   (field.gradcelly, field.gradfacey))):
             derivative = float(axis == component)
-            np.testing.assert_allclose(host(cell), derivative, rtol=0, atol=1e-10,
+            np.testing.assert_allclose(host(cell), derivative, rtol=0, atol=gradient_tol,
                                        err_msg=f"cell gradient of {coordinate}")
-            np.testing.assert_allclose(host(face)[inner], derivative, rtol=0, atol=1e-10,
+            np.testing.assert_allclose(host(face)[inner], derivative, rtol=0, atol=gradient_tol,
                                        err_msg=f"interior face gradient of {coordinate}")
-        np.testing.assert_allclose(host(field.dissipative) / volumes, 0., rtol=0, atol=1e-9,
+        np.testing.assert_allclose(host(field.dissipative) / volumes, 0., rtol=0, atol=laplacian_tol,
                                    err_msg=f"cell Laplacian of {coordinate}")
 
 

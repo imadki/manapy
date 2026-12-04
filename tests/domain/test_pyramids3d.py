@@ -98,9 +98,11 @@ def verify(backend, ranks):
 @pytest.mark.parametrize("ranks", [pytest.param(1, id="serial"),
                                    pytest.param(2, id="mpi2", marks=pytest.mark.mpi),
                                    pytest.param(3, id="mpi3", marks=pytest.mark.mpi)])
-def test_pyramids(tmp_path, monkeypatch, cpu_backend, ranks):
-    monkeypatch.chdir(tmp_path)
-    if ranks == 1:
+def test_pyramids(shared_workdir, cpu_backend, ranks):
+    size = MPI.COMM_WORLD.size
+    if size > 1 and size != ranks:
+        pytest.skip(f"case requires {ranks} ranks, running on {size}")
+    if size == ranks:
         verify(cpu_backend, ranks)
         return
     if shutil.which("mpirun") is None:
