@@ -60,6 +60,30 @@ def evolve_diffusion(domain):
     return steps, field.cell
 
 
+def check_physical_boundary(domain):
+    def exact(x, y, z):
+        return x + 2. * y + 3. * z
+
+    # The y-max wall stays normal to y under the x taper.
+    conditions = dict.fromkeys(domain.BCs, "dirichlet")
+    conditions["upper"] = "neumannNH"
+    data = dict.fromkeys(domain.BCs, exact)
+    data["upper"] = 2.
+    u = Variable(domain=domain, BC=conditions, values_dict=data)
+    host = domain.backend.to_host
+    domain.backend.copy(u.cell, np.ascontiguousarray(exact(*host(domain.cells.center).T)))
+    u.update_halo_value()
+    u.update_ghost_value()
+    u.compute_face_gradient(interpolate=True)
+    u.compute_cell_gradient()
+    for component, face, cell in zip((1., 2., 3.), (u.gradfacex, u.gradfacey, u.gradfacez),
+                                    (u.gradcellx, u.gradcelly, u.gradcellz)):
+        np.testing.assert_allclose(host(face), component, atol=1e-10, rtol=0)
+        np.testing.assert_allclose(host(cell), component, atol=1e-10, rtol=0)
+    ids = host(u.dirichletfaces)
+    np.testing.assert_allclose(host(u.ghost)[ids], exact(*host(domain.faces.center)[ids].T), atol=1e-12, rtol=0)
+
+
 def verify(path, backend, reference):
     comm = MPI.COMM_WORLD
     dom = Domain.create_domain(str(path), 3, recreate=False, backend=backend)
@@ -96,6 +120,7 @@ def verify(path, backend, reference):
         fids = row[:row[-1]]
         signs = np.where(dom.faces.cellid[fids, 0] == cid, 1, -1)
         np.testing.assert_allclose(signs @ dom.faces.normal[fids], 0., atol=1e-12)
+    check_physical_boundary(dom)
     interfaces = []
     for fid in dom.halofaces:
         face = dom.faces.nodeid[fid]

@@ -29,6 +29,17 @@ def ghost_value_dirichlet(start: 'int', stride: 'int', value: 'float[:]', w_ghos
     w_ghost[i] = value[i]
 
 
+def reflect_dirichlet(start: 'int', stride: 'int', cell: 'float[:]', trace: 'float[:]',
+                      ghost: 'float[:]', ids: 'int[:]', owners: 'int[:]', correction: 'float[:]'):
+  """Reflect across the wall using the boundary value at the foot of the normal."""
+  for j in range(start, ids.shape[0], stride):
+    i = ids[j]
+    ghost[i] = 2. * (trace[i] + correction[j]) - cell[owners[j]]
+
+
+reflect_dirichlet_2d = reflect_dirichlet
+
+
 def ghost_value_neumann(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'float[:]',
                         face_cellid: 'int[:,:]', bc_faces: 'int[:]', cst: 'float[:]',
                         face_dist_ortho: 'float[:]'):

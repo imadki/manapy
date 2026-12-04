@@ -45,7 +45,11 @@ execute_process(
 find_package(nanobind CONFIG REQUIRED)
 
 # Make the modules importable directly from the build tree as well as after install.
-file(COPY python/ DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+file(GLOB_RECURSE compute_python_modules CONFIGURE_DEPENDS
+     RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/python" "${CMAKE_CURRENT_SOURCE_DIR}/python/*.py")
+foreach(module IN LISTS compute_python_modules)
+  configure_file("python/${module}" "${CMAKE_CURRENT_BINARY_DIR}/${module}" COPYONLY)
+endforeach()
 foreach(FBITS IN ITEMS 32 64)
   foreach(IBITS IN ITEMS 32 64)
     set(pkg manapy_compute_${FBITS}_${IBITS})

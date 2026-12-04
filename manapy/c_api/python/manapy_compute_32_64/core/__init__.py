@@ -15,8 +15,6 @@ from ._core import (
     center_to_vertex_2d_cuda,
     center_to_vertex_3d,
     center_to_vertex_3d_cuda,
-    reflect_dirichlet_2d,
-    reflect_dirichlet_2d_cuda,
     face_gradient_2d,
     face_gradient_2d_cuda,
     face_gradient_3d,
@@ -57,3 +55,15 @@ __all__ = [
     "vanalbadalimiter_3d",
     "vanalbadalimiter_3d_cuda",
 ]
+
+
+# These two former core exports now belong to the boundary extension.
+def __getattr__(name):
+    if name in ("reflect_dirichlet_2d", "reflect_dirichlet_2d_cuda"):
+        from .. import boundary
+        return getattr(boundary, name.replace("_2d", ""))
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__():
+    return sorted(set(globals()).union(__all__))

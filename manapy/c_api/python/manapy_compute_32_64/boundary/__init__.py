@@ -25,6 +25,8 @@ from ._core import (
     haloghost_value_slip_2d_cuda,
     haloghost_value_slip_3d,
     haloghost_value_slip_3d_cuda,
+    reflect_dirichlet,
+    reflect_dirichlet_cuda,
 )
 
 __all__ = [
@@ -52,4 +54,6 @@ __all__ = [
     "haloghost_value_slip_2d_cuda",
     "haloghost_value_slip_3d",
     "haloghost_value_slip_3d_cuda",
+    "reflect_dirichlet",
+    "reflect_dirichlet_cuda",
 ]
