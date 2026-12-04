@@ -12,6 +12,36 @@ MANAPY_COMPUTE_HOST_DEVICE void reflect_dirichlet_entry(
   ghost(i) = real_t(2) * (trace(i) + correction(j)) - cell(owners(j));
 }
 
+struct DirichletSamples {
+  ArrayView<const real_t, 1> faces, halos, nodes;
+  ArrayView<const index_t, 1> rows;
+  ArrayView<const index_t, 2> samples;
+  ArrayView<const real_t, 2> weights, initial;
+  ArrayView<const real_t, 1> exact;
+  ArrayView<real_t, 1> correction;
+
+  MANAPY_COMPUTE_HOST_DEVICE void update(index_t j) const {
+    bool unchanged = true;
+    real_t anchor = 0, change = 0;
+    for (index_t k = 0; k < samples.size(1); ++k) {
+      const auto i = samples(j, k);
+      real_t value;
+      if (i < faces.size(0))
+        value = faces(i);
+      else if (i < faces.size(0) + halos.size(0))
+        value = halos(i - faces.size(0));
+      else
+        value = nodes(i - faces.size(0) - halos.size(0));
+      unchanged = unchanged && value == initial(j, k);
+      if (k == 0)
+        anchor = value;
+      else
+        change += weights(j, k - 1) * (value - anchor);
+    }
+    correction(rows(j)) = unchanged ? exact(j) : change;
+  }
+};
+
 // Which scalar boundary condition sets the ghost value on a boundary face
 // (translation of ghost_value_dirichlet / _neumann / _neumannNH / _nonslip in
 // to_convert.py, which repeat the same gather over bc_faces and differ only in

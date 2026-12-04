@@ -27,6 +27,8 @@ from ._core import (
     haloghost_value_slip_3d_cuda,
     reflect_dirichlet,
     reflect_dirichlet_cuda,
+    update_dirichlet_correction,
+    update_dirichlet_correction_cuda,
 )
 
 __all__ = [
@@ -56,4 +58,6 @@ __all__ = [
     "haloghost_value_slip_3d_cuda",
     "reflect_dirichlet",
     "reflect_dirichlet_cuda",
+    "update_dirichlet_correction",
+    "update_dirichlet_correction_cuda",
 ]
