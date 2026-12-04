@@ -15,6 +15,7 @@
 
 #include "bindings/registry.hpp"
 #include "boundary_compute.cuh"
+#include "common/ghost_value_common.hpp"
 #include "boundary_compute.hpp"
 
 namespace {
@@ -96,6 +97,23 @@ void ghost_value_nonslip_cuda_py(DCFVec w_c, DFVec w_ghost, DCIMat face_cellid,
       "ghost_value_nonslip kernel launch");
 }
 
+void reflect_dirichlet_py(CFVec cell, CFVec trace, FVec ghost, CIVec ids, CIVec owners, CFVec correction) {
+  const auto c = make_view<const real_t, 1>(cell), t = make_view<const real_t, 1>(trace);
+  const auto g = make_view<real_t, 1>(ghost);
+  const auto f = make_view<const index_t, 1>(ids), k = make_view<const index_t, 1>(owners);
+  const auto delta = make_view<const real_t, 1>(correction);
+  for (index_t j = 0; j < f.size(0); ++j)
+    reflect_dirichlet_entry(j, c, t, g, f, k, delta);
+}
+
+void reflect_dirichlet_cuda_py(DCFVec cell, DCFVec trace, DFVec ghost, DCIVec ids, DCIVec owners, DCFVec correction) {
+  cuda_check(cudaSetDevice(cell.device_id()), "cudaSetDevice");
+  launch_reflect_dirichlet(make_view<const real_t, 1>(cell), make_view<const real_t, 1>(trace),
+                              make_view<real_t, 1>(ghost), make_view<const index_t, 1>(ids),
+                              make_view<const index_t, 1>(owners), make_view<const real_t, 1>(correction), nullptr);
+  cuda_check(cudaGetLastError(), "reflect_dirichlet kernel launch");
+}
+
 } // namespace
 
 void register_ghost_value(nb::module_ &m) {
@@ -112,6 +130,11 @@ void register_ghost_value(nb::module_ &m) {
         nb::arg("face_dist_ortho"),
         "GPU (CuPy) Dirichlet boundary condition. Takes device arrays and "
         "writes w_ghost in place on the GPU.");
+
+  m.def("reflect_dirichlet", &reflect_dirichlet_py, nb::arg("cell"), nb::arg("trace"),
+        nb::arg("ghost").noconvert(), nb::arg("ids"), nb::arg("owners"), nb::arg("correction"));
+  m.def("reflect_dirichlet_cuda", &reflect_dirichlet_cuda_py, nb::arg("cell"), nb::arg("trace"),
+        nb::arg("ghost").noconvert(), nb::arg("ids"), nb::arg("owners"), nb::arg("correction"));
 
   m.def("ghost_value_neumann", &ghost_value_py<&ghost_value_neumann>,
         nb::arg("w_c"), nb::arg("w_ghost").noconvert(), nb::arg("face_cellid"),

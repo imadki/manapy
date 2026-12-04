@@ -245,9 +245,8 @@ class LocalDomain:
     self.cell_nf = self._create_normal_face_of_cell(self.cell_center, self.face_center, self.cell_faceid, self.face_normal)
     log_step.out()
 
-    log_step.log("_dist_ortho_function_2d")
-    # only in 2D, shape is 0 in 3D
-    self.face_dist_ortho = self._dist_ortho_function_2d(self.innerfaces, self.boundaryfaces, self.face_cellid, self.cell_center, self.face_center, self.face_normal)
+    log_step.log("_face_distances")
+    self.face_dist_ortho = self._face_distances()
     log_step.out()
 
   def prepare_comm(self, halo_neighsub, halo_halosint):
@@ -655,11 +654,14 @@ class LocalDomain:
     self.compute.create_normal_face_of_cell(cell_center, face_center, cell_faceid, face_normal, cell_nf)
     return cell_nf
 
-  def _dist_ortho_function_2d(self, d_innerfaces: 'int[:]', d_boundaryfaces: 'int[:]', face_cellid: 'int[:,:]', cell_center: 'float[:,:]', face_center: 'float[:,:]', face_normal: 'float[:,:]'):
-
+  def _face_distances(self):
+    if self.dim == 3:
+      # In 3D airDiamond is the area vector dotted with the centre-to-centre
+      # displacement. On a physical boundary the second centre is the mirror.
+      return np.abs(self.face_air_diamond) / self.face_measure
     face_dist_ortho = np.zeros(shape=self.nb_faces, dtype=types.np_float_type)
-    if self.dim == 2:
-      self.compute.dist_ortho_function_2d(d_innerfaces, d_boundaryfaces, face_cellid, cell_center, face_center, face_normal, face_dist_ortho)
+    self.compute.dist_ortho_function_2d(self.innerfaces, self.boundaryfaces, self.face_cellid,
+                                        self.cell_center, self.face_center, self.face_normal, face_dist_ortho)
     return face_dist_ortho
 
   def _build_periodic_samerank(self):

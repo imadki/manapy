@@ -1,0 +1,57 @@
+from pathlib import Path
+
+import meshio
+import numpy as np
+import pytest
+
+from manapy.core import Variable
+from manapy.domain import Domain
+from manapy.solvers.diffusion.system import DiffusionSolver
+
+
+@pytest.mark.parametrize(("kind", "shear"), [
+    ("dirichlet", 0.), ("neumannNH", 0.), ("dirichlet", .3),
+])
+def test_affine_physical_boundary_3d(tmp_path, monkeypatch, backend, kind, shear):
+    monkeypatch.chdir(tmp_path)
+    mesh = meshio.read(Path(__file__).resolve().parents[1] / "data/meshes/smallCuboid.msh")
+    mesh.points /= np.ptp(mesh.points, axis=0)
+    mesh.points[:, 0] += shear * mesh.points[:, 2]
+    path = tmp_path / "cube.msh"
+    meshio.write(path, mesh, file_format="gmsh22")
+    d = Domain.create_domain(str(path), 3, backend=backend)
+    host = d.backend.to_host
+    # In smallCuboid.msh the x-max and x-min faces have tags 2 and 4.
+    data = dict.fromkeys(d.BCs, 0.)
+    if kind == "neumannNH":
+        data.update(out=1., bottom=-1.)
+    else:
+        data = dict.fromkeys(d.BCs, lambda x, y, z: x)
+    u = Variable(domain=d, BC=dict.fromkeys(d.BCs, kind), values_dict=data)
+    velocity = tuple(Variable(domain=d) for _ in range(3))
+    diffusion = DiffusionSolver(u, velocity, Dxx=1., Dyy=1., Dzz=1.)
+    d.backend.copy(u.cell, np.ascontiguousarray(host(d.cells.center)[:, 0]))
+    diffusion.compute_fluxes()
+
+    faces = host(d.ghost.faceid)
+    np.testing.assert_array_equal(np.sort(faces), np.sort(host(d.boundaryfaces)))
+    assert len(faces) == 24
+    if kind == "dirichlet":
+        expected = host(d.faces.center)[faces, 0]
+    else:
+        expected = host(d.ghost.info_flt)[:, 0]
+        owners = host(d.faces.cellid)[faces, 0]
+        separation = host(d.ghost.info_flt)[:, :3] - host(d.cells.center)[owners, :3]
+        np.testing.assert_allclose(host(d.faces.dist_ortho)[faces], np.linalg.norm(separation, axis=1),
+                                   atol=1e-12, rtol=0)
+    np.testing.assert_allclose(host(u.ghost)[faces], expected, atol=1e-12, rtol=0)
+
+    grad = np.column_stack([host(u.gradfacex), host(u.gradfacey), host(u.gradfacez)])
+    normal = host(d.faces.normal)[faces] / host(d.faces.mesure)[faces, None]
+    np.testing.assert_allclose(np.sum(grad[faces] * normal, axis=1), normal[:, 0], atol=1e-10, rtol=0)
+    np.testing.assert_allclose(grad, np.broadcast_to([1., 0., 0.], grad.shape), atol=1e-10, rtol=0)
+    np.testing.assert_allclose(host(u.node), host(d.nodes.vertex)[:, 0], atol=1e-10, rtol=0)
+    u.compute_cell_gradient()
+    for actual, derivative in zip((u.gradcellx, u.gradcelly, u.gradcellz), (1., 0., 0.)):
+        np.testing.assert_allclose(host(actual), derivative, atol=1e-10, rtol=0)
+    np.testing.assert_allclose(host(u.dissipative) / host(d.cells.volume), 0., atol=1e-9, rtol=0)

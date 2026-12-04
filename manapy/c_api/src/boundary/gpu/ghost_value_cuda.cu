@@ -47,7 +47,26 @@ void launch_ghost_value_group(ArrayView<const real_t, 1> w,
       w, w_ghost, face_cellid, bc_faces, cst, face_dist_ortho, n);
 }
 
+__global__ void reflect_dirichlet_kernel(
+    ArrayView<const real_t, 1> cell, ArrayView<const real_t, 1> trace,
+    ArrayView<real_t, 1> ghost, ArrayView<const index_t, 1> ids,
+    ArrayView<const index_t, 1> owners, ArrayView<const real_t, 1> correction) {
+  for (index_t j = blockIdx.x * blockDim.x + threadIdx.x; j < ids.size(0); j += gridDim.x * blockDim.x)
+    reflect_dirichlet_entry(j, cell, trace, ghost, ids, owners, correction);
+}
+
 } // namespace
+
+void launch_reflect_dirichlet(
+    ArrayView<const real_t, 1> cell, ArrayView<const real_t, 1> trace,
+    ArrayView<real_t, 1> ghost, ArrayView<const index_t, 1> ids,
+    ArrayView<const index_t, 1> owners, ArrayView<const real_t, 1> correction, cudaStream_t stream) {
+  if (ids.size(0) == 0)
+    return;
+  constexpr int threads = 256;
+  const int blocks = static_cast<int>(std::min<std::int64_t>((ids.size(0) + threads - 1) / threads, 65535));
+  reflect_dirichlet_kernel<<<blocks, threads, 0, stream>>>(cell, trace, ghost, ids, owners, correction);
+}
 
 void launch_ghost_value_dirichlet(ArrayView<const real_t, 1> value,
                                   ArrayView<real_t, 1> w_ghost,

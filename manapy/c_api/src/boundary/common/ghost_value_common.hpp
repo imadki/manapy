@@ -3,6 +3,15 @@
 #include "array_view.hpp"
 #include "precision.hpp"
 
+// The trace is at the face centre. correction holds g(normal foot) - g(face centre).
+MANAPY_COMPUTE_HOST_DEVICE void reflect_dirichlet_entry(
+    index_t j, ArrayView<const real_t, 1> cell, ArrayView<const real_t, 1> trace,
+    ArrayView<real_t, 1> ghost, ArrayView<const index_t, 1> ids,
+    ArrayView<const index_t, 1> owners, ArrayView<const real_t, 1> correction) {
+  const index_t i = ids(j);
+  ghost(i) = real_t(2) * (trace(i) + correction(j)) - cell(owners(j));
+}
+
 // Which scalar boundary condition sets the ghost value on a boundary face
 // (translation of ghost_value_dirichlet / _neumann / _neumannNH / _nonslip in
 // to_convert.py, which repeat the same gather over bc_faces and differ only in

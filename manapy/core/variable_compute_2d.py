@@ -20,6 +20,8 @@ Ordre des `*args` identique aux appels de Variable.py. size_arg (pour le GPU) :
   face_gradient_2d  -> (16,17,18,19,20)
 """
 
+from manapy.boundary.bc_compute import reflect_dirichlet_2d as reflect_dirichlet_2d
+
 
 def facetocell(start: 'int', stride: 'int', u_face: 'float[:]', u_c: 'float[:]',
                cell_faceid: 'int[:,:]', dim: 'int'):
@@ -239,13 +241,6 @@ def centertovertex_2d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'fl
         alpha = (1. + node_lambda_x[i] * xdiff + node_lambda_y[i] * ydiff) / denom
         acc += alpha * w_c[cell]
     w_n[i] = acc
-
-
-def reflect_dirichlet_2d(start: 'int', stride: 'int', cell: 'float[:]', trace: 'float[:]',
-                         ghost: 'float[:]', ids: 'int[:]', owners: 'int[:]', correction: 'float[:]'):
-  for j in range(start, ids.shape[0], stride):
-    i = ids[j]
-    ghost[i] = 2. * (trace[i] + correction[j]) - cell[owners[j]]
 
 
 def face_gradient_2d(start: 'int', stride: 'int', w_c: 'float[:]', w_ghost: 'float[:]',

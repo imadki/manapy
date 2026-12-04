@@ -10,6 +10,7 @@ import numpy as np
 from manapy.domain import Domain
 import manapy.backends.types as types
 from manapy.boundary.Boundary import Boundary, update_slip_ghost
+from manapy.boundary.bc_compute import reflect_dirichlet
 from types import LambdaType
 from manapy.backends.types import FLOAT_TYPE
 
@@ -85,9 +86,9 @@ class Variable:
     funcs = {
       'facetocell': backend.make_gridstride_kernel(K.facetocell, size_arg=1),
       'celltoface': backend.make_gridstride_kernel(K.celltoface, size_arg=(6, 7, 8)),
+      'reflect_dirichlet': backend.make_gridstride_kernel(reflect_dirichlet, size_arg=3),
     }
     if dim == 2:
-      funcs['reflect_dirichlet'] = backend.make_gridstride_kernel(K.reflect_dirichlet_2d, size_arg=3)
       funcs['interp']        = backend.make_gridstride_kernel(K.centertovertex_2d, size_arg=13)
       funcs['face_gradient'] = backend.make_gridstride_kernel(K.face_gradient_2d, size_arg=(16, 17, 18, 19, 20))
       funcs['cell_gradient'] = backend.make_gridstride_kernel(K.cell_gradient_2d, size_arg=0)
@@ -198,7 +199,7 @@ class Variable:
     self._func_interp   = funcs['interp']
     self._face_gradient = funcs['face_gradient']
     self._local_wall = self._halo_wall = None
-    if self._dim == 2 and any(bc is not None and bc.BCtype == "dirichlet" for bc in self._BCs.values()):
+    if any(bc is not None and bc.BCtype == "dirichlet" for bc in self._BCs.values()):
       self._reflect_dirichlet = funcs['reflect_dirichlet']
       ghost = domain.ghost
       faces = ghost.faceid
@@ -440,7 +441,7 @@ class Variable:
     neumannNHfaces = np.asarray(neumannNHfaces, dtype=types.np_int_type)
     BCneumannNH = np.asarray(BCneumannNH, dtype=types.np_int_type)
     self._gradient_neumann = None
-    if self._dim == 2 and len(neumannNHfaces):
+    if len(neumannNHfaces):
       self._gradient_neumann = self.backend.asarray(np.concatenate((neumannfaces, neumannNHfaces)), types.np_int_type)
 
 

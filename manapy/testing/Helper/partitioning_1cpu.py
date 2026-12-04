@@ -260,10 +260,8 @@ class LocalDomain1Cpu(LocalDomain):
                                                          self.face_normal)
       log_step.out()
 
-      log_step.log("_dist_ortho_function_2d")
-      # only in 2D, shape is 0 in 3D
-      self.face_dist_ortho = self._dist_ortho_function_2d(self.innerfaces, self.boundaryfaces, self.face_cellid,
-                                                          self.cell_center, self.face_center, self.face_normal)
+      log_step.log("_face_distances")
+      self.face_dist_ortho = self._face_distances()
       log_step.out()
 
 
