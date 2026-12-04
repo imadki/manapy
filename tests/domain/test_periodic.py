@@ -7,7 +7,7 @@ Exercises the full periodic chain that was restored on this branch:
   * the cell->node interpolation path used for VTK, including edge/corner nodes
     (the 3D "one-sided stencil" division-by-zero fix);
   * mass conservation of a linearly-advected field (nothing leaks at the seam);
-  * cross-rank agreement on the serial mass and the full 2D field.
+  * cross-rank agreement on mass, time steps and every cell value in 2D and 3D.
 
 Meshes are generated on the fly with gmsh (via manapy.api.meshgen); the whole
 module skips if gmsh is not available. The 3D recipes matter:
@@ -249,6 +249,8 @@ while t < 0.2:
     if not np.isfinite(dt) or dt <= 0: raise ValueError(f"invalid time step {dt}")
     steps.append(dt); t += dt; S.compute_fluxes(); S.compute_new_val()
 m1 = mass()
+change = C.allreduce(float(np.max(np.abs(ne.cell[:nb] - f))), MPI.MAX)
+assert change > 1e-4, f"advection left the initial field unchanged (max change {change})"
 parts = C.gather((dom.cells.loctoglob, ne.cell[:nb]), root=0)
 if C.Get_rank() == 0:
     ids, field = (np.concatenate(rows) for rows in zip(*parts))
@@ -273,7 +275,7 @@ def _run_driver(script, mesh, dim, nprocs):
 @pytest.mark.mpi
 @pytest.mark.parametrize("case", ["2d", "2d-uns", "3d-tet", "3d-hex"])
 def test_periodic_cross_rank_matches_serial(meshes, tmp_path, case):
-    """Compare the full 2D field across decompositions and the mass in 3D."""
+    """Track each global cell through advection on one, two and four ranks."""
     if shutil.which("mpirun") is None:
         pytest.skip("mpirun not available")
     import meshio
@@ -283,13 +285,12 @@ def test_periodic_cross_rank_matches_serial(meshes, tmp_path, case):
     script = tmp_path / "driver.py"
     script.write_text(_MPI_DRIVER)
     serial = _run_driver(script, path, dim, 1)
-    for n in ((2, 4) if dim == 2 else (2,)):
+    for n in (2, 4):
         parallel = _run_driver(script, path, dim, n)
         for run in (serial, parallel):
             np.testing.assert_array_equal(run["ids"], np.arange(count))
             assert run["field"].shape == (count,) and np.isfinite(run["field"]).all()
             np.testing.assert_allclose(run["mass"][1], run["mass"][0], rtol=1e-12)
         np.testing.assert_allclose(parallel["mass"], serial["mass"], rtol=1e-12)
-        if dim == 2:
-            np.testing.assert_allclose(parallel["steps"], serial["steps"], rtol=1e-13, atol=0)
-            np.testing.assert_allclose(parallel["field"], serial["field"], rtol=0, atol=1e-12)
+        np.testing.assert_allclose(parallel["steps"], serial["steps"], rtol=1e-13, atol=0)
+        np.testing.assert_allclose(parallel["field"], serial["field"], rtol=0, atol=1e-12)

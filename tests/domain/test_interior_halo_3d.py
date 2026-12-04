@@ -13,8 +13,11 @@ import pytest
 from mpi4py import MPI
 
 from manapy.backends import get_backend, types
+from manapy.core import Variable
 from manapy.domain import Domain, Mesh, Partitioning
 from manapy.domain.LocalDomainInterface import LocalDomainInterface
+from manapy.solvers.diffusion.system import DiffusionSolver
+from operator_checks_3d import check_affine_operators
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,11 +38,34 @@ def write_partitions(path):
     LocalDomainInterface.save_local_domains(parts.create_sub_domains(), 3)
 
 
-def verify(path, backend):
+def evolve_diffusion(domain):
+    comm = MPI.COMM_WORLD
+    x, y, z = domain.cells.center.T
+    initial = 1. + .15*np.cos(.7*x) + .12*np.sin(.4*y) + .08*np.cos(.5*z)
+    field = Variable(domain=domain)
+    field.cell[:] = initial
+    velocity = tuple(Variable(domain=domain) for _ in range(3))
+    solver = DiffusionSolver(field, velocity, Dxx=1., Dyy=1., Dzz=1., cfl=.2)
+    mass = comm.allreduce(float(domain.cells.volume @ initial))
+    steps = []
+    for _ in range(5):
+        steps.append(solver.stepper())
+        solver.compute_fluxes()
+        solver.compute_new_val()
+    assert np.isfinite(steps).all() and np.min(steps) > 0
+    assert np.isfinite(field.cell).all()
+    assert comm.allreduce(float(np.max(abs(field.cell - initial))), op=MPI.MAX) > 1e-6
+    final_mass = comm.allreduce(float(domain.cells.volume @ field.cell))
+    np.testing.assert_allclose(final_mass, mass, rtol=1e-12)
+    return steps, field.cell
+
+
+def verify(path, backend, reference):
     comm = MPI.COMM_WORLD
     dom = Domain.create_domain(str(path), 3, recreate=False, backend=backend)
     owned = dom.cells.loctoglob
     cells = meshio.read(path).cells_dict["hexahedron"]
+    np.testing.assert_array_equal(np.sort(np.concatenate(comm.allgather(owned))), np.arange(len(cells)))
     touches_owned = np.isin(cells, np.unique(cells[owned])).any(axis=1)
     touches_owned[owned] = False
     halo_ids = dom.halos.halosext[:, 0]
@@ -59,6 +85,12 @@ def verify(path, backend):
         np.testing.assert_array_equal(np.bincount(shared_counts, minlength=5), [0, 8, 48, 0, 96])
     else:
         assert dom.nbghost > 0 and dom.halos.sizehaloghost > 0
+
+    check_affine_operators(dom)
+    steps, field = evolve_diffusion(dom)
+    with np.load(reference, allow_pickle=False) as serial:
+        np.testing.assert_allclose(steps, serial["steps"], rtol=1e-13, atol=0)
+        np.testing.assert_allclose(field, serial["field"][owned], rtol=0, atol=1e-12)
 
     for cid, row in enumerate(dom.cells.faceid):
         fids = row[:row[-1]]
@@ -93,16 +125,22 @@ def test_enclosed_partition(tmp_path, monkeypatch, backend):
     monkeypatch.chdir(tmp_path)
     path = tmp_path / "tapered.msh"
     write_partitions(path)
+    serial = Domain.create_domain(str(path), 3, backend=backend)
+    steps, field = evolve_diffusion(serial)
+    order = np.argsort(serial.cells.loctoglob)
+    np.testing.assert_array_equal(serial.cells.loctoglob[order], np.arange(serial.nbcells))
+    reference = tmp_path / "serial.npz"
+    np.savez(reference, steps=steps, field=field[order])
     options = ["--oversubscribe"] if MPI.get_vendor()[0] == "Open MPI" else []
     env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]),
                OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", NUMBA_NUM_THREADS="1")
     subprocess.run(["mpirun", *options, "-n", "3", sys.executable, str(Path(__file__).resolve()),
-                    str(path), backend], env=env, check=True, timeout=180)
+                    str(path), backend, str(reference)], env=env, check=True, timeout=180)
 
 
 if __name__ == "__main__":
     try:
-        verify(Path(sys.argv[1]), sys.argv[2])
+        verify(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))
     except Exception:
         import traceback
         traceback.print_exc()
