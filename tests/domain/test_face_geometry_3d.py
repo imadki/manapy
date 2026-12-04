@@ -1,11 +1,9 @@
 """Exact geometry of a trapezoidal frustum sharing a face with a pyramid."""
-from importlib.util import find_spec
 
 import meshio
 import numpy as np
 import pytest
 
-from manapy.backends import types
 from manapy.domain import Domain, Mesh
 
 
@@ -48,16 +46,9 @@ def test_mixed_mesh_face_count(frustum):
     assert Mesh(str(frustum), 3).nb_faces == len(FACE_VECTORS)
 
 
-@pytest.fixture(params=["python", "numba", "cpp"])
-def backend(request):
-    if request.param == "cpp" and find_spec(f"manapy_compute_{types.FLOAT_TYPE[5:]}_{types.INT_TYPE[3:]}") is None:
-        pytest.skip("native backend unavailable")
-    return request.param
-
-
 @pytest.fixture
-def domain(frustum, backend):
-    return Domain.create_domain(str(frustum), 3, backend=backend)
+def domain(frustum, cpu_backend):
+    return Domain.create_domain(str(frustum), 3, backend=cpu_backend)
 
 
 def test_face_geometry(domain):
@@ -85,11 +76,11 @@ def test_face_geometry(domain):
     np.testing.assert_allclose(dom.cells.volume, np.where(dom.cells.type == 4, 7., 1.), atol=1e-12)
 
 
-def test_warped_quad_area_vector(frustum, backend):
+def test_warped_quad_area_vector(frustum, cpu_backend):
     mesh = meshio.read(frustum)
     mesh.points[2, 2] = 1.
     meshio.write(frustum, mesh, file_format="gmsh22")
-    dom = Domain.create_domain(str(frustum), 3, backend=backend)
+    dom = Domain.create_domain(str(frustum), 3, backend=cpu_backend)
     fid, = [i for i, row in enumerate(dom.faces.nodeid) if set(row[:row[-1]]) == {0, 1, 2, 3}]
     # The two outward triangle vectors are (0,2,-4) and (1,0,-2).
     np.testing.assert_allclose(dom.faces.normal[fid], [1., 2., -6.], atol=1e-12)

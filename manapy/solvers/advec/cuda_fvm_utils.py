@@ -16,22 +16,13 @@ Note : le kernel convectif de la branche `cuda` avait un parametre `centerg`
 from numba import cuda
 
 from manapy.backends.gpu import get_active_backend, GPUArray
-
-
-def device_compute_upwind_flux(w_l: 'float', w_r: 'float', u_face: 'float', v_face: 'float',
-                               w_face: 'float', normal: 'float[:]', flux_w: 'float[:]'):
-  sign = u_face * normal[0] + v_face * normal[1] + w_face * normal[2]
-  if sign >= 0:
-    sol = w_l
-  else:
-    sol = w_r
-  flux_w[0] = sign * sol
+from manapy.solvers.advec.fvm_utils_compute import _numerical_flux_body
 
 
 # ---------------------------------------------------------------------------
 def get_kernel_explicitscheme_convective_2d():
   gpu = get_active_backend()
-  compute_upwind_flux = gpu.compile_kernel(device_compute_upwind_flux, device=True)
+  numerical_flux = gpu.compile_kernel(_numerical_flux_body, device=True)
 
   def kernel(rez_w: 'float[:]', w_c: 'float[:]', w_ghost: 'float[:]', w_halo: 'float[:]',
              u_face: 'float[:]', v_face: 'float[:]', w_face: 'float[:]',
@@ -42,8 +33,6 @@ def get_kernel_explicitscheme_convective_2d():
              face_name: 'int[:]', d_innerfaces: 'int[:]', d_halofaces: 'int[:]',
              d_boundaryfaces: 'int[:]', d_periodicboundaryfaces: 'int[:]',
              cell_shift: 'float[:,:]', order: 'int', scheme: 'int'):
-    # `scheme` is accepted for signature parity with the CPU kernel; the GPU path
-    # currently implements upwind only (see device_compute_upwind_flux).
     start = cuda.grid(1)
     stride = cuda.gridsize(1)
     r_l = cuda.local.array(2, cell_center.dtype)
@@ -65,7 +54,7 @@ def get_kernel_explicitscheme_convective_2d():
       r_l[1] = face_center[i][1] - center_left[1]; r_r[1] = face_center[i][1] - center_right[1]
       w_l = w_l + (order - 1) * psi_left * (w_x_left * r_l[0] + w_y_left * r_l[1])
       w_r = w_r + (order - 1) * psi_right * (w_x_right * r_r[0] + w_y_right * r_r[1])
-      compute_upwind_flux(w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
+      numerical_flux(scheme, w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
       cuda.atomic.add(rez_w, face_cellid[i][0], -flux_w[0])
       cuda.atomic.add(rez_w, face_cellid[i][1], flux_w[0])
 
@@ -91,7 +80,7 @@ def get_kernel_explicitscheme_convective_2d():
         r_r[1] = face_center[i][1] - center_right[1] - cell_shift[face_cellid[i][1]][1]
       w_l = w_l + (order - 1) * psi_left * (w_x_left * r_l[0] + w_y_left * r_l[1])
       w_r = w_r + (order - 1) * psi_right * (w_x_right * r_r[0] + w_y_right * r_r[1])
-      compute_upwind_flux(w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
+      numerical_flux(scheme, w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
       cuda.atomic.add(rez_w, face_cellid[i][0], -flux_w[0])
 
     for idx in range(start, d_halofaces.shape[0], stride):
@@ -108,7 +97,7 @@ def get_kernel_explicitscheme_convective_2d():
       r_l[1] = face_center[i][1] - center_left[1]; r_r[1] = face_center[i][1] - center_right[1]
       w_l = w_l + (order - 1) * psi_left * (w_x_left * r_l[0] + w_y_left * r_l[1])
       w_r = w_r + (order - 1) * psi_right * (w_x_right * r_r[0] + w_y_right * r_r[1])
-      compute_upwind_flux(w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
+      numerical_flux(scheme, w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
       cuda.atomic.add(rez_w, face_cellid[i][0], -flux_w[0])
 
     for idx in range(start, d_boundaryfaces.shape[0], stride):
@@ -123,7 +112,7 @@ def get_kernel_explicitscheme_convective_2d():
       r_l[0] = face_center[i][0] - center_left[0]
       r_l[1] = face_center[i][1] - center_left[1]
       w_l = w_l + (order - 1) * psi_left * (w_x_left * r_l[0] + w_y_left * r_l[1])
-      compute_upwind_flux(w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
+      numerical_flux(scheme, w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
       cuda.atomic.add(rez_w, face_cellid[i][0], -flux_w[0])
 
   kernel = gpu.compile_kernel(kernel)
@@ -145,9 +134,9 @@ def get_kernel_explicitscheme_convective_2d():
 def get_kernel_explicitscheme_convective_3d():
   # 3D twin of get_kernel_explicitscheme_convective_2d: same signature and same
   # face-loop structure, with the z component added to the linear MUSCL
-  # reconstruction (order 2). The upwind device flux is already 3D.
+  # reconstruction (order 2).
   gpu = get_active_backend()
-  compute_upwind_flux = gpu.compile_kernel(device_compute_upwind_flux, device=True)
+  numerical_flux = gpu.compile_kernel(_numerical_flux_body, device=True)
 
   def kernel(rez_w: 'float[:]', w_c: 'float[:]', w_ghost: 'float[:]', w_halo: 'float[:]',
              u_face: 'float[:]', v_face: 'float[:]', w_face: 'float[:]',
@@ -182,7 +171,7 @@ def get_kernel_explicitscheme_convective_3d():
       r_l[2] = face_center[i][2] - center_left[2]; r_r[2] = face_center[i][2] - center_right[2]
       w_l = w_l + (order - 1) * psi_left * (w_x_left * r_l[0] + w_y_left * r_l[1] + w_z_left * r_l[2])
       w_r = w_r + (order - 1) * psi_right * (w_x_right * r_r[0] + w_y_right * r_r[1] + w_z_right * r_r[2])
-      compute_upwind_flux(w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
+      numerical_flux(scheme, w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
       cuda.atomic.add(rez_w, face_cellid[i][0], -flux_w[0])
       cuda.atomic.add(rez_w, face_cellid[i][1], flux_w[0])
 
@@ -208,7 +197,7 @@ def get_kernel_explicitscheme_convective_3d():
         r_r[2] = r_r[2] - cell_shift[face_cellid[i][1]][2]
       w_l = w_l + (order - 1) * psi_left * (w_x_left * r_l[0] + w_y_left * r_l[1] + w_z_left * r_l[2])
       w_r = w_r + (order - 1) * psi_right * (w_x_right * r_r[0] + w_y_right * r_r[1] + w_z_right * r_r[2])
-      compute_upwind_flux(w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
+      numerical_flux(scheme, w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
       cuda.atomic.add(rez_w, face_cellid[i][0], -flux_w[0])
 
     for idx in range(start, d_halofaces.shape[0], stride):
@@ -227,7 +216,7 @@ def get_kernel_explicitscheme_convective_3d():
       r_l[2] = face_center[i][2] - center_left[2]; r_r[2] = face_center[i][2] - center_right[2]
       w_l = w_l + (order - 1) * psi_left * (w_x_left * r_l[0] + w_y_left * r_l[1] + w_z_left * r_l[2])
       w_r = w_r + (order - 1) * psi_right * (w_x_right * r_r[0] + w_y_right * r_r[1] + w_z_right * r_r[2])
-      compute_upwind_flux(w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
+      numerical_flux(scheme, w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
       cuda.atomic.add(rez_w, face_cellid[i][0], -flux_w[0])
 
     for idx in range(start, d_boundaryfaces.shape[0], stride):
@@ -244,7 +233,7 @@ def get_kernel_explicitscheme_convective_3d():
       r_l[1] = face_center[i][1] - center_left[1]
       r_l[2] = face_center[i][2] - center_left[2]
       w_l = w_l + (order - 1) * psi_left * (w_x_left * r_l[0] + w_y_left * r_l[1] + w_z_left * r_l[2])
-      compute_upwind_flux(w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
+      numerical_flux(scheme, w_l, w_r, u_face[i], v_face[i], w_face[i], normal, flux_w)
       cuda.atomic.add(rez_w, face_cellid[i][0], -flux_w[0])
 
   kernel = gpu.compile_kernel(kernel)
